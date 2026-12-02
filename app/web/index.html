@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Clover</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<div class="app" id="app">
+
+  <!-- ───────────────────────── sidebar ───────────────────────── -->
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <defs>
+            <linearGradient id="lg" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#a78bfa"/>
+              <stop offset="55%" stop-color="#7c5cff"/>
+              <stop offset="100%" stop-color="#4c1d95"/>
+            </linearGradient>
+          </defs>
+          <path d="M15.6 6.1c-1.9-1.7-5.2-1.5-6.8.6-1.4 1.9-.6 4.4 1.6 5.3 2.4 1 4.9.3 6.3 2.2 1.3 1.8.4 4.1-1.6 4.9-2.2.9-4.8-.1-5.8-2.3" fill="none" stroke="url(#lg)" stroke-width="2.6" stroke-linecap="round"/>
+          <path d="M12 2.2c2.1 0 3.4 1.2 4.6 3.1 1.2 1.9 3 2.3 4.1 3.9 1.1 1.7.9 3.5-.2 5.2-1.1 1.7-1.2 3.5-2.4 5.2-1.2 1.7-2.9 2.3-5 2.3" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+        </svg>
+      </div>
+      <div class="brand-text">CLOVER<span> / CHAT</span></div>
+    </div>
+
+    <button class="new-chat" id="newChat">
+      <svg viewBox="0 0 24 24" class="i"><path d="M12 5v14M5 12h14"/></svg>
+      <span>新对话</span>
+      <kbd>⌘K</kbd>
+    </button>
+
+    <div class="search">
+      <svg viewBox="0 0 24 24" class="i"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
+      <input id="searchInput" placeholder="搜索标题和正文" spellcheck="false" />
+    </div>
+
+    <div class="nav">
+      <div class="nav-head"><span>项目</span>
+        <svg viewBox="0 0 24 24" class="i chev"><path d="m8 10 4 4 4-4"/></svg>
+      </div>
+      <div class="nav-item muted"><svg viewBox="0 0 24 24" class="i"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>项目专属对话</div>
+
+      <div class="nav-head"><span>对话</span>
+        <svg viewBox="0 0 24 24" class="i chev"><path d="m8 10 4 4 4-4"/></svg>
+      </div>
+      <div class="conv-list" id="convList"></div>
+    </div>
+
+    <div class="sidebar-foot">
+      <div class="foot-row"><svg viewBox="0 0 24 24" class="i"><path d="M4 7h16v12H4z"/><path d="M4 7V5h16v2"/></svg>已归档</div>
+      <div class="foot-row model">
+        <span class="live-dot" id="liveDot"></span>
+        <span class="model-name">Clover-35B-A3B</span>
+      </div>
+      <div class="foot-user">
+        <div class="avatar">C</div>
+        <div class="who">
+          <div class="who-name">clover</div>
+          <div class="who-sub" id="whoSub">本地 · 未连接</div>
+        </div>
+        <button class="icon-btn" id="settingsBtn" title="设置">
+          <svg viewBox="0 0 24 24" class="i"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 7 19.4a1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3 14a2 2 0 1 1 0-4 1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 10 3a2 2 0 1 1 4 0 1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.7 1.7 0 0 0 21 10a2 2 0 1 1 0 4 1.7 1.7 0 0 0-1.6 1Z"/></svg>
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ───────────────────────── main ───────────────────────── -->
+  <main class="main">
+    <header class="topbar">
+      <div class="title" id="chatTitle">新对话</div>
+      <button class="tab" id="previewTab" disabled>
+        <svg viewBox="0 0 24 24" class="i"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9h18"/></svg>
+        预览
+      </button>
+      <button class="ghost-btn">
+        <svg viewBox="0 0 24 24" class="i"><path d="M8 4h8a2 2 0 0 1 2 2v14l-6-4-6 4V6a2 2 0 0 1 2-2Z"/></svg>
+        独立对话
+      </button>
+      <div class="grow"></div>
+      <button class="icon-btn" id="saveBtn" title="保存">
+        <svg viewBox="0 0 24 24" class="i"><path d="M5 5h11l3 3v11H5z"/><path d="M8 5v5h7V5"/></svg>
+      </button>
+    </header>
+
+    <div class="stream" id="stream">
+      <div class="hero" id="hero">
+        <div class="hero-mark">
+          <svg viewBox="0 0 24 24"><path d="M15.6 6.1c-1.9-1.7-5.2-1.5-6.8.6-1.4 1.9-.6 4.4 1.6 5.3 2.4 1 4.9.3 6.3 2.2 1.3 1.8.4 4.1-1.6 4.9-2.2.9-4.8-.1-5.8-2.3" fill="none" stroke="url(#lg)" stroke-width="2.6" stroke-linecap="round"/></svg>
+        </div>
+        <div class="hero-line">
+          <span class="hero-name">Clover</span>
+          <span class="dot-sep">·</span>
+          <span class="hero-meta">35B-A3B · MoE · 本地推理</span>
+        </div>
+        <p class="hero-sub">有什么可以帮你的？也可以让我写一个能直接预览的小应用。</p>
+        <div class="chips">
+          <button class="sug" data-p="用单个 HTML 文件模拟 macOS 桌面，窗口可以拖动，能打开几个小应用。">
+            <svg viewBox="0 0 24 24" class="i"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9h18"/></svg>
+            写一个 macOS 桌面模拟器
+          </button>
+          <button class="sug" data-p="用三句话解释什么是混合专家模型（MoE），不要用行话。">
+            <svg viewBox="0 0 24 24" class="i"><circle cx="12" cy="12" r="9"/><path d="M12 8v4l3 2"/></svg>
+            用大白话解释 MoE
+          </button>
+          <button class="sug" data-p="帮我写一个单文件的计算器网页，深色主题，键盘也能输入。">
+            <svg viewBox="0 0 24 24" class="i"><rect x="4" y="3" width="16" height="18" rx="2.5"/><path d="M8 7h8M8 12h2M14 12h2M8 16h2M14 16h2"/></svg>
+            做一个深色计算器
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="banner" id="banner" hidden>
+      <span class="banner-dot"></span>
+      <span id="bannerText">正在连接推理服务…</span>
+      <button id="bannerRetry">重试</button>
+    </div>
+
+    <div class="composer-wrap">
+      <div class="composer" id="composer">
+        <textarea id="input" rows="1" placeholder="向 Clover 提问…    / 快捷指令   @ 引用" spellcheck="false"></textarea>
+        <div class="composer-bar">
+          <button class="round" id="attachBtn" title="附件">
+            <svg viewBox="0 0 24 24" class="i"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+          <button class="chip" id="searchBtn">
+            <svg viewBox="0 0 24 24" class="i"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
+            搜索
+          </button>
+          <button class="chip" id="diffBtn" data-on="0" title="区块扩散去噪（Block Diffusion）">
+            <span class="chip-dot"></span>擴散去噪
+          </button>
+          <button class="chip accent" id="thinkBtn" data-on="1">
+            <span class="chip-dot"></span>深度思考<span class="chip-sep">·</span><span id="thinkLabel">标准</span>
+          </button>
+          <div class="grow"></div>
+          <div class="model-pill" id="modelPill">
+            <span id="modelLabel">Clover-35B-A3B</span>
+            <svg viewBox="0 0 24 24" class="i chev"><path d="m8 10 4 4 4-4"/></svg>
+          </div>
+          <button class="round" id="micBtn" title="语音">
+            <svg viewBox="0 0 24 24" class="i"><rect x="9" y="3" width="6" height="10" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+          </button>
+          <button class="send" id="sendBtn" disabled>
+            <svg viewBox="0 0 24 24" class="i"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="composer-note">
+        <span>Clover 可能会犯错，请核查重要信息。</span>
+        <span class="note-right"><span id="rateLabel">T4</span><span class="sep">/</span><span id="connLabel">离线</span></span>
+      </div>
+    </div>
+  </main>
+
+  <!-- ───────────────────────── preview ───────────────────────── -->
+  <aside class="preview" id="preview" hidden>
+    <div class="preview-head">
+      <div class="preview-tabs">
+        <button class="ptab active" data-pt="render">预览</button>
+        <button class="ptab" data-pt="code">代码</button>
+      </div>
+      <div class="grow"></div>
+      <button class="icon-btn" id="pvOpen" title="在新标签打开">
+        <svg viewBox="0 0 24 24" class="i"><path d="M14 4h6v6M20 4l-8 8"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></svg>
+      </button>
+      <button class="icon-btn" id="pvClose" title="关闭">
+        <svg viewBox="0 0 24 24" class="i"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <div class="preview-body">
+      <iframe id="pvFrame" sandbox="allow-scripts allow-modals" title="preview"></iframe>
+      <pre id="pvCode" hidden></pre>
+    </div>
+    <div class="preview-foot"><span id="pvName">index.html</span></div>
+  </aside>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

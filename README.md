@@ -1,0 +1,140 @@
+# Clover-35B-A3B on Colab T4
+
+在**免费 Colab T4（16 GB）**上跑 [Clover-35B-A3B-Preview](https://huggingface.co/Diffuspace/Clover-35B-A3B-Preview)
+（2.9 bit GGUF，12.56 GB），配一个本机的暗色聊天界面，另附**自己实现的区块扩散去噪**。
+
+不是包装脚本，是踩完全部坑之后能复现的最小集合。
+
+---
+
+## 它能做到什么
+
+| 能力 | 状态 | 速度（T4） |
+| --- | --- | --- |
+| 自回归对话（llama.cpp） | 可用 | **17–22 tok/s** |
+| 区块扩散去噪（自己写的 BD 驱动） | 可用，质量有折扣 | **4–5 tok/s** |
+| 流式输出 + 思考过程折叠 | 可用 | — |
+| 生成 HTML → 右侧实时预览 | 可用 | — |
+| 官方 SGLang 双模式（BD + 自推测） | ❌ 需 80 GB GPU | — |
+
+---
+
+## 为什么不能直接用官方的东西
+
+这颗模型的部署有三层坑，每一层都卡过人：
+
+**1. GGUF 只有作者分支能读。**
+master 已合并 `clover_moe`（PR #31306），但它只建 733 个张量，而这颗 GGUF 有 853 个
+（多出 120 个 `ssm_bd_*` / `conv1d.weight_right` 的 block-diffusion 张量）。
+直接报 `wrong number of tensors; expected 853, got 733`。
+把 BD 张量剥掉能让它载入，但**输出是乱码** —— 所以必须用作者的 `4838ffb`。
+
+**2. T4 是 sm_75，作者只编了 sm_80+。**
+其 `BUILD_INFO.json` 里 `cuda_archs = "80;86;89;90"`，T4 用不了预编译包，只能自己按架构编。
+
+**3. 编译在 2 核 VM 上会跑到天荒地老。**
+`ggml-cuda/template-instances/*.cu` 用 -O3 编要好几小时。降到 `-O1` 后约 1 小时，
+推理速度几乎无感（见 `setup_colab.py` 里的 `CLOVER_FAST_INST` 补丁）。
+
+另外两个小坑：
+- Colab 的 **8080 被它自己的 node 服务占用** → llama-server 必须跑 8888
+- 运行时缺 `libcuda.so.1` → `LD_LIBRARY_PATH` 要加 `/usr/local/cuda-13.0/compat`
+
+---
+
+## 快速开始
+
+### 方式 A：Colab 网页（推荐，最省事）
+
+把 `colab/clover_colab.ipynb` 上传到 [colab.research.google.com](https://colab.research.google.com)，
+运行时选 **T4 GPU**，然后从头跑到尾。约 1 小时（编译占绝大部分），跑完会打印本机可用的地址。
+
+### 方式 B：命令行（colab CLI）
+
+```bash
+pip install google-colab-cli
+colab new -s clover --gpu T4
+colab exec -s clover -f colab/setup_colab.py     # 后台部署，约 1 小时
+colab exec -s clover -f colab/status_colab.py    # 随时看进度
+```
+
+### 然后接上本机界面
+
+```bash
+cd app && ./start.sh
+```
+
+`start.sh` 会：建 SSH 隧道（断线自动重连）→ 起本地壳 → 开一个独立窗口。
+
+---
+
+## 自己实现的区块扩散去噪
+
+官方 `llama-diffusion-cli` 不认 `clover_moe`（`llm_arch_is_diffusion()` 白名单里没有），
+而且它每步重喂整段序列的做法与 Clover 的 GDN 递推状态冲突。
+所以 `colab/bd.cpp`（约 300 行 C++，直接调 libllama）重写了一遍：
+
+1. prompt 做一次 causal prefill
+2. 每块 32 个位置填 `mask_token_id=151669`，循环：
+   - `llama_memory_seq_rm` 回滚 KV/GDN 状态到块起点
+   - 整块前向 → 屏蔽 mask token → 贪心 argmax → softmax 置信度
+   - 置信度 > 0.95 的位置提交（至少提交最自信的一个）
+   - 直到整块定稿
+3. 定稿的块再前向一次写进 cache，进下一块
+
+**关键开关**：`llama_context_params.n_rs_seq` 默认是 0（等于关闭状态回滚），
+必须设成 ≥ 块大小，否则 `seq_rm` 静默失败、报「位置不一致」。
+
+**已知差距**：原厂每步还传 `attention_mask=valid`，让未定稿的遮罩位不参与注意力；
+llama.cpp 的 AR-only 移植没有这个输入。少了它，遮罩位互相干扰，长回答会重复。
+
+编译：
+
+```bash
+g++ -O2 -std=c++17 bd.cpp \
+    -I/content/cs2/include -I/content/cs2/ggml/include \
+    -L/content/cs2/build/bin -lllama -lggml -lggml-base \
+    -Wl,-rpath,/content/cs2/build/bin -o /content/bd
+```
+
+用法：
+
+```bash
+# 单次
+LD_LIBRARY_PATH=/content/cs2/build/bin:/usr/local/cuda-13.0/compat \
+  /content/bd -m /content/models/clover.gguf -p "用一句话介绍你自己" -n 256
+
+# 常驻（stdin 读 prompt，stdout 回一行 JSON）
+/content/bd -m /content/models/clover.gguf --serve
+```
+
+---
+
+## 两种模式怎么切
+
+T4 只有 16 GB，模型 12.3 GB —— AR 和 BD 不能同时驻留，所以按需切换（各约 60 s 加载）：
+
+- 界面输入框的「**擴散去噪**」按钮：打开走 BD，关掉自动把 AR 拉回来
+- 手动：`curl -X POST localhost:8787/api/mode -d '{"mode":"bd"}'`
+
+---
+
+## 目录
+
+```
+colab/
+  setup_colab.py   在 Colab 上完整部署（clone 4838ffb → 打 -O1 补丁 → 编译 → 下载模型 → 起服务）
+  bd.cpp           区块扩散去噪驱动（自己写的）
+  bd_server.py     VM 端 BD 服务 + AR/BD 后端切换
+  serve_colab.py   单独重启 llama-server
+  status_colab.py  看远端日志与健康状态
+  clover_colab.ipynb  Colab 网页版一键脚本
+app/
+  server.py        本机壳：静态服务 + 流式代理 + 健康检查
+  start.sh         隧道守护 + 起服务 + 开窗口
+  web/             界面（零依赖，手写 markdown / 语法高亮 / 流式渲染）
+```
+
+## 许可证
+
+代码部分随意使用。模型权重遵循其 Apache-2.0 许可，且**不包含在本仓库中**。
