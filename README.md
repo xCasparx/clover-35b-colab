@@ -119,6 +119,30 @@ LD_LIBRARY_PATH=/content/cs2/build/bin:/usr/local/cuda-13.0/compat \
 
 ---
 
+## 试过的加速方案（都没成，记录一下）
+
+**1. 状态快照代替重放**（`--snapshot` / `--ondevice`）
+用 `llama_state_seq_get_data/set_data` 存下「块之前的干净状态」，每步只还原+跑块。
+速度 3.2–3.4 tok/s（比 2.0 快约 1.6 倍），但**第二块开始质量崩坏**。
+原因推测：混合 GDN 的递推状态没有被完整地存/取（KV 回来了，SSM 状态没回来）。
+`LLAMA_STATE_SEQ_FLAGS_ON_DEVICE` 也一样。
+
+**2. 降低置信度阈值**（0.95 → 0.7 / 0.5）
+0.7 几乎没省步数（141 vs 149）；0.5 步数减半（85 步，3.4 tok/s），但输出退化成
+「2222222…」。2.9-bit 量化下置信度普遍偏低，这个旋钮不可用。
+
+**3. S2D2 自推测解码**（[论文](https://huggingface.co/papers/2603.25702)，`--s2d2`）
+思路很对：块扩散当 drafter，block_size=1 的自回归当 verifier，一次前向就能校验整块。
+已实现（`--s2d2 --draft-steps N`）。实测 **0.24 tok/s，每块只被接受 1 个 token**：
+drafter 跑 6 步（阈值 0.5）时第一个 token 就和 AR 贪心不一致，验证据此截断。
+根因是这台机器上 drafter 太弱——验证成本和去噪一步成本相同，accept 必须远大于
+draft 步数才划算，量化模型给不了这个条件。
+
+**4. OBA / One Block Ahead**（[论文](https://arxiv.org/abs/2610.19510)）—— 没做
+它要把「下一块的 token + 采样器状态（self-conditioning、去噪时间）」一起流水线推进，
+报告收益只有 +16% 吞吐；而 Clover 的采样器没有 self-conditioning 状态，
+且与「每步整段重放」的实现直接冲突。投入产出不划算。
+
 ## 两种模式怎么切
 
 T4 只有 16 GB，模型 12.3 GB —— AR 和 BD 不能同时驻留，所以按需切换（各约 60 s 加载）：
