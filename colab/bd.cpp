@@ -61,11 +61,12 @@ struct Engine {
     int   block = BLOCK;
     int   max_steps = BLOCK;
     int   n_ctx = 4096;
+    bool  replay = true;        // true = 每步清空状态、整段重放（干净语义）
     float thresh = THRESHOLD;
 };
 
 static bool init(Engine & E, const std::string & path, int ngl, int n_ctx, int block,
-                 float thresh, int max_steps) {
+                 float thresh, int max_steps, bool replay) {
     llama_backend_init();
     auto mp = llama_model_default_params();
     mp.n_gpu_layers = ngl;
@@ -89,6 +90,7 @@ static bool init(Engine & E, const std::string & path, int ngl, int n_ctx, int b
     E.thresh    = thresh;
     E.max_steps = std::min(max_steps, block);
     E.n_ctx     = n_ctx;
+    E.replay    = replay;
     return true;
 }
 
@@ -117,47 +119,58 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
     toks.resize(n_tok);
     if (n_tok + E.block >= E.n_ctx) return false;
 
-    E.batch.n_tokens = n_tok;
-    for (int i = 0; i < n_tok; ++i) {
-        E.batch.token[i]     = toks[i];
-        E.batch.pos[i]       = i;
-        E.batch.n_seq_id[i]  = 1;
-        E.batch.seq_id[i][0] = 0;
-        E.batch.logits[i]    = false;
-    }
-    if (llama_decode(E.ctx, E.batch) != 0) return false;
-
+    // 已定稿的整段序列（prompt + 之前所有块）
+    std::vector<llama_token> seq = toks;
     std::vector<llama_token> out;
     std::unordered_map<int, int> hist;   // 已生成 token 的计数（惩罚用）
-    int pos = n_tok, total_steps = 0;
+    int total_steps = 0;
     double t0 = now_ms();
 
-    while ((int) out.size() < n_predict && pos + E.block <= E.n_ctx) {
+    while ((int) out.size() < n_predict && (int) seq.size() + E.block <= E.n_ctx) {
         std::vector<llama_token> blk(E.block, MASK_ID);
         std::vector<char> pending(E.block, 1);
         int left = E.block, steps = 0;
 
         while (left > 0 && steps < E.max_steps) {
-            llama_memory_seq_rm(E.mem, 0, pos, -1);   // 回滚到块起点
+            const int total = (int) seq.size() + E.block;
 
-            E.batch.n_tokens = E.block;
-            for (int i = 0; i < E.block; ++i) {
-                E.batch.token[i]     = blk[i];
-                E.batch.pos[i]       = pos + i;
+            if (E.replay) {
+                // 干净状态：清空 KV/GDN，整段（前缀 + 当前块）重放
+                llama_memory_clear(E.mem, true);
+            } else {
+                if (!llama_memory_seq_rm(E.mem, 0, (int) seq.size(), -1)) {
+                    fprintf(stderr, "[bd] seq_rm failed at pos %zu\n", seq.size());
+                }
+            }
+
+            E.batch.n_tokens = total;
+            for (int i = 0; i < (int) seq.size(); ++i) {
+                E.batch.token[i]     = seq[i];
+                E.batch.pos[i]       = i;
                 E.batch.n_seq_id[i]  = 1;
                 E.batch.seq_id[i][0] = 0;
-                E.batch.logits[i]    = pending[i] ? true : false;
+                E.batch.logits[i]    = false;
             }
-            if (llama_decode(E.ctx, E.batch) != 0) return false;
+            for (int i = 0; i < E.block; ++i) {
+                const int idx = (int) seq.size() + i;
+                E.batch.token[idx]     = blk[i];
+                E.batch.pos[idx]       = idx;
+                E.batch.n_seq_id[idx]  = 1;
+                E.batch.seq_id[idx][0] = 0;
+                E.batch.logits[idx]    = pending[i] ? true : false;
+            }
+            if (llama_decode(E.ctx, E.batch) != 0) {
+                fprintf(stderr, "[bd] decode failed\n");
+                return false;
+            }
             ++steps; ++total_steps;
 
             std::vector<llama_token> pred(E.block, MASK_ID);
             std::vector<float>       conf(E.block, 0.f);
             for (int i = 0; i < E.block; ++i) {
                 if (!pending[i]) continue;
-                const float * lg = llama_get_logits_ith(E.ctx, i);
+                const float * lg = llama_get_logits_ith(E.ctx, (int) seq.size() + i);
                 if (!lg) continue;
-                // presence 0.9 / repetition 1.05（与 generation_config 默认一致）
                 auto adj = [&](int v) -> float {
                     float x = lg[v];
                     auto it = hist.find(v);
@@ -190,20 +203,10 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
             }
             if (moved == 0 && argmax_i >= 0) {
                 blk[argmax_i] = pred[argmax_i];
-                pending[argmax_i] = 0; --left;
+                pending[argmax_i] = 0; --left; moved = 1;
             }
+            if (moved == 0) break;
         }
-
-        llama_memory_seq_rm(E.mem, 0, pos, -1);       // 定稿的块写回 cache
-        E.batch.n_tokens = E.block;
-        for (int i = 0; i < E.block; ++i) {
-            E.batch.token[i]     = blk[i];
-            E.batch.pos[i]       = pos + i;
-            E.batch.n_seq_id[i]  = 1;
-            E.batch.seq_id[i][0] = 0;
-            E.batch.logits[i]    = false;
-        }
-        if (llama_decode(E.ctx, E.batch) != 0) return false;
 
         bool eog = false;
         for (int i = 0; i < E.block && (int) out.size() < n_predict; ++i) {
@@ -211,7 +214,7 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
             out.push_back(blk[i]);
             hist[blk[i]]++;
         }
-        pos += E.block;
+        for (int i = 0; i < E.block; ++i) seq.push_back(blk[i]);
         if (eog) break;
     }
 
@@ -232,7 +235,7 @@ int main(int argc, char ** argv) {
     std::string model_path, prompt;
     int   n_predict = 512, ngl = 99, n_ctx = 4096, block = BLOCK, max_steps = BLOCK;
     float thresh = THRESHOLD;
-    bool  serve = false;
+    bool  serve = false, replay = true;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -246,11 +249,12 @@ int main(int argc, char ** argv) {
         else if (a == "--thresh") thresh = std::stof(next());
         else if (a == "--steps") max_steps = std::stoi(next());
         else if (a == "--serve") serve = true;
+        else if (a == "--rollback") replay = false;
     }
     if (model_path.empty()) { fprintf(stderr, "need -m\n"); return 1; }
 
     Engine E;
-    if (!init(E, model_path, ngl, n_ctx, block, thresh, max_steps)) {
+    if (!init(E, model_path, ngl, n_ctx, block, thresh, max_steps, replay)) {
         fprintf(stderr, "init failed\n");
         return 1;
     }

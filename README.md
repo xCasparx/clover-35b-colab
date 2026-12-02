@@ -12,7 +12,7 @@
 | 能力 | 状态 | 速度（T4） |
 | --- | --- | --- |
 | 自回归对话（llama.cpp） | 可用 | **17–22 tok/s** |
-| 区块扩散去噪（自己写的 BD 驱动） | 可用，质量有折扣 | **4–5 tok/s** |
+| 区块扩散去噪（自己写的 BD 驱动） | 可用 | **2–3 tok/s** |
 | 流式输出 + 思考过程折叠 | 可用 | — |
 | 生成 HTML → 右侧实时预览 | 可用 | — |
 | 官方 SGLang 双模式（BD + 自推测） | ❌ 需 80 GB GPU | — |
@@ -85,8 +85,17 @@ cd app && ./start.sh
 **关键开关**：`llama_context_params.n_rs_seq` 默认是 0（等于关闭状态回滚），
 必须设成 ≥ 块大小，否则 `seq_rm` 静默失败、报「位置不一致」。
 
-**已知差距**：原厂每步还传 `attention_mask=valid`，让未定稿的遮罩位不参与注意力；
-llama.cpp 的 AR-only 移植没有这个输入。少了它，遮罩位互相干扰，长回答会重复。
+**关键坑（比 `n_rs_seq` 更隐蔽）**：一开始我用 `llama_memory_seq_rm` 把块从 KV/GDN 状态里回滚，
+`n_rs_seq` 也打开了、返回值也是 true，但**解码会失败或状态被污染**——表现是长回答疯狂重复
+（「回归回归回归…」）。混合 GDN 的递推状态没法可靠地部分回滚。
+
+最后改成**每步清空状态、整段重放**（`llama_memory_clear` + 把 prefix+block 一起 decode），
+也就是原厂注释里说的 clean-state 语义。质量立刻正常，代价是每步重编前缀，速度降到 2–3 tok/s。
+
+**一个被我自己带偏的弯路**：我一度以为缺的是原厂的 `attention_mask=valid`。
+回去逐行读 `modeling_clover_moe.py::generate` 才发现 `valid` 从创建起就是
+`torch.ones_like(block)` 且**再没被修改过**——它只是标准的 padding 遮罩，
+原厂并没有遮「未定稿的位置」。所以这条路是死的，别照着改。
 
 编译：
 
