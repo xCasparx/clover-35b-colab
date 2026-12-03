@@ -44,6 +44,12 @@ master 已合并 `clover_moe`（PR #31306），但它只建 733 个张量，而�
 
 ## 快速开始
 
+### 最快：预编译二进制（约 5 分钟）
+
+`setup_colab.py` 会**先尝试下载预编译包**（仓库的 `bin-t4` release，约 60 MB），
+下载成功就跳过编译，整条流程只剩「下载 12.5 GB 模型 + 起服务」。
+下载不到才回落到自己编译（约 1 小时）。
+
 ### 方式 A：Colab 网页（推荐，最省事）
 
 把 `colab/clover_colab.ipynb` 上传到 [colab.research.google.com](https://colab.research.google.com)，
