@@ -46,6 +46,11 @@ master 已合并 `clover_moe`（PR #31306），但它只建 733 个张量，而�
 
 ### 最快：预编译二进制（约 5 分钟）
 
+**已经发布**：[`bin-t4` release](https://github.com/xCasparx/clover-35b-colab/releases/tag/bin-t4)
+—— 48.7 MB，在 Kaggle T4（cc 7.5）上编出来的 `llama-server` + 共享库。
+`setup_colab.py` / `kaggle_clover.ipynb` 都会优先拉它，拉到就跳过一小时编译。
+
+
 `setup_colab.py` 会**先尝试下载预编译包**（仓库的 `bin-t4` release，约 60 MB），
 下载成功就跳过编译，整条流程只剩「下载 12.5 GB 模型 + 起服务」。
 下载不到才回落到自己编译（约 1 小时）。
@@ -148,6 +153,17 @@ draft 步数才划算，量化模型给不了这个条件。
 它要把「下一块的 token + 采样器状态（self-conditioning、去噪时间）」一起流水线推进，
 报告收益只有 +16% 吞吐；而 Clover 的采样器没有 self-conditioning 状态，
 且与「每步整段重放」的实现直接冲突。投入产出不划算。
+
+## Kaggle 也支持（单 T4）
+
+`colab/kaggle_clover.ipynb` 是给 Kaggle 的版本。两个额外的坑：
+
+1. **Kaggle 的 8888 是 Jupyter 自己的端口**，llama-server 必须换（用 **8000**），
+   否则 cloudflared 会把 Jupyter 界面当成模型服务暴露出去。
+2. **编译挂 `-lCUDA::cuda_driver`**：Kaggle 没有 driver stub，CMake 把 target 名当字面串
+   丢给 ld。加 `-DGGML_CUDA_NO_VMM=ON` 即可（notebook 里内置了自动重试）。
+3. Kaggle 没有 SSH，用 `cloudflared tunnel --url http://127.0.0.1:8000` 暴露；
+   本机用 `app/remote.sh <url>` 接（`server.py` 已支持 https 上游）。
 
 ## 两种模式怎么切
 
