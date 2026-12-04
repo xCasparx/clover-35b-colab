@@ -46,7 +46,14 @@ master 已合并 `clover_moe`（PR #31306），但它只建 733 个张量，而�
 
 ### 最快：预编译二进制（约 5 分钟）
 
-**已经发布**：[`bin-t4` release](https://github.com/xCasparx/clover-35b-colab/releases/tag/bin-t4)
+**已经发布**（两个版本，按显卡选）：
+
+| release | 适用 | 说明 |
+| --- | --- | --- |
+| [`bin-t4`](https://github.com/xCasparx/clover-35b-colab/releases/tag/bin-t4) | 通用 | 上游原版，Ampere/Ada 首选 |
+| [`bin-t4-fp16`](https://github.com/xCasparx/clover-35b-colab/releases/tag/bin-t4-fp16) | **Turing（T4 等）** | 打了 `patches/0001-gdn-fp16-turing.patch`，32-token 块前向快 1.82× |
+
+原始说明：[`bin-t4`](https://github.com/xCasparx/clover-35b-colab/releases/tag/bin-t4)
 —— 48.7 MB，在 Kaggle T4（cc 7.5）上编出来的 `llama-server` + 共享库。
 `setup_colab.py` / `kaggle_clover.ipynb` 都会优先拉它，拉到就跳过一小时编译。
 

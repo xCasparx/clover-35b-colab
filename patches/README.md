@@ -30,7 +30,21 @@
 - 这个补丁**不能**让块扩散跑赢 AR：块前向仍要 267ms，而 AR 32 个 token 只要 822ms，
   BD 每块需要 K+1 次前向（K=8 时 9 次）。原因见 `docs/PERF.md`：**MoE 的专家读取不随批量摊薄**。
 
-## 应用
+## 直接用现成的
+
+已经编好并发布：**[`bin-t4-fp16`](https://github.com/xCasparx/clover-35b-colab/releases/tag/bin-t4-fp16)**（48.5 MB）
+—— T4 上编的 `llama-server` + 共享库，含本补丁。
+
+```bash
+curl -L -o bin.tgz https://github.com/xCasparx/clover-35b-colab/releases/download/bin-t4-fp16/clover-bin-t4-fp16.tar.gz
+mkdir -p build/bin && tar xzf bin.tgz -C build/bin
+```
+
+⚠️ **只在 Turing（T4/T2000 等 sm_75）上用这个版本**。Ampere/Ada（A100/L4/4090）请用
+[`bin-t4`](https://github.com/xCasparx/clover-35b-colab/releases/tag/bin-t4) 或自己编——
+那边的 bf16 原生路径更快，改成 fp16 反而慢。
+
+## 手动应用
 
 ```bash
 git clone https://github.com/ggml-org/llama.cpp && cd llama.cpp

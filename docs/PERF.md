@@ -119,6 +119,21 @@ BD 一块需要 `K+1` 次前向（K 次 preview + 1 次因果提交），要赢 
 
 ---
 
+## 四点五、GDN fp16 补丁（Turing）
+
+上游把分块并行 + tensor core 的 GDN 内核限制在 Ampere+（`select_gdn_mma_path` 里的架构白名单），
+Turing 永远走串行 `ar` 路径。`patches/0001-gdn-fp16-turing.patch` 把它打开：
+
+| | fwd32 | fwd112 | 解码 |
+| --- | ---: | ---: | ---: |
+| 原版（bf16 串行） | 486 ms | 501 ms | 39.0 t/s |
+| 补丁后（fp16 分块） | **267 ms** | 526 ms | 39.3 t/s |
+
+32-token 块前向 **1.82×**；解码不变（单 token 本来就走串行路径）。
+现成二进制见 [`bin-t4-fp16`](https://github.com/xCasparx/clover-35b-colab/releases/tag/bin-t4-fp16)。
+
+**但它救不了 BD**：块前向 267ms 仍是 AR 单步的 10.5 倍，而 BD 每块要 K+1 次前向。
+
 ## 五、复现方法
 
 仓库里的 `probe*.py` / `sweep*.py` 都可以直接在 Colab 里跑（粘贴到 cell，Ctrl+Enter）：
