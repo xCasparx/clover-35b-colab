@@ -160,6 +160,85 @@ llama.cpp 的 CUDA Graph 要求 **Volta(sm_70) 以上**，T4 支持。但它是*
 
 现成二进制：[`bin-t4-graphs`](https://github.com/xCasparx/clover-35b-colab/releases/tag/bin-t4-graphs)
 
+
+## 六、瓶颈到底在哪：MoE 的随机访问（ncu 实证）
+
+这一节是全部结论的落点。**不是算法、不是配置、不是显存，是 MoE 专家读取的访问模式。**
+
+### 6.1 GPU 整体利用率
+
+解码 128 token 期间每 0.5s 采样 `nvidia-smi`：
+
+| 指标 | 值 |
+| --- | ---: |
+| GPU util | **58% avg / 74% max** |
+| MEM util | **25.5% avg** |
+| 功耗 | 56.6 / 70 W（没到功耗墙） |
+| SM 频率 | 1437 / 1590 MHz（没降频） |
+
+**既不是算力瓶颈，也不是带宽瓶颈。** 按 58% 利用率推算，天花板约 **67 tok/s**（现在 39）。
+
+### 6.2 nsys：kernel 时间分布
+
+64 token 生成 1920 ms，但所有 kernel 加起来只有约 312 ms → **84% 是 kernel 之间的空隙**。
+
+```
+Time%  Total(ms)  Calls  Avg(μs)   Kernel
+16.8    50.6       108    506     mul_mat_q          （批处理路径）
+12.7    40.4        84    480     mul_mat_vec_q
+ 6.4    20.2       108    187     mul_mat_vec_q
+ 5.4    17.0       188     89     mul_mat_vec_q
+ 4.9    15.7       414     38     mul_mat_vec_q
+ 4.1    12.9       474     27     mul_mat_vec_q
+```
+
+### 6.3 ncu：同一个引擎，两种 kernel 差 30 倍
+
+| kernel | DRAM 读取 | **内存吞吐率** |
+| --- | ---: | ---: |
+| 稠密矩阵乘 | 14.27 MB | **63.0%** |
+| **MoE 专家 gather** | 11.99 MB | **2.06%** |
+
+**2.06% × 320 GB/s ≈ 6.6 GB/s** —— 比一块机械硬盘快不了多少。
+
+### 6.4 为什么会这样
+
+```
+每层从 256 个专家里挑 8 个
+每个专家在 12 GB 张量里的位置是随机的
+  → 读地址跳跃
+  → TLB 频繁 miss（12GB ÷ 2MB 页 = 6144 页，T4 的 TLB 装不下）
+  → 硬件预取完全失效
+  → 内存级并行度上不去
+```
+
+稠密模型能跑到 63%，因为它是**顺序读**。这不是实现写得差，是 MoE 在 GPU 上的固有代价。
+
+### 6.5 这解释了今晚所有「没用」的优化
+
+| 现象 | 原因 |
+| --- | --- |
+| 4 路并发聚合吞吐 = 单流 | TLB 已经在抖，加请求只会更抖 |
+| 加大 ubatch 无效 | 同上 |
+| GPU util 只有 58% | 在等内存，不是在算 |
+| BD 摊不薄 | 专家读取量不随批量下降 |
+
+### 6.6 唯一对症的方向
+
+| 手段 | 原理 | 难度 |
+| --- | --- | --- |
+| **热专家紧凑区**（ToshLLM 的 `--dynamic-moe`） | 把高频专家搬到连续内存，减少 TLB miss | 中 |
+| 专家重排（按共现频率） | 常一起用的专家放相邻 | 中 |
+| 跨层预取 | 隐藏延迟 | 中 |
+
+参考：ToshLLM 的 `--dynamic-moe on` 在 8GB AMD 5500M 上跑到 17.8 tok/s，
+而这里 T4 是 39 tok/s。若把紧凑区策略搬到 T4，理论上可逼近 67 tok/s 的天花板。
+
+### 6.7 剖析脚本
+
+`bench/profile_gpu.py`（nvidia-smi 采样）、`bench/nsys_prof.py`（kernel 分布）、
+`bench/ncu_prof.py`（单 kernel 指标）。Colab 里 `ncu` 和 `nsys` 都自带，不用装。
+
 ## 五、复现方法
 
 仓库里的 `probe*.py` / `sweep*.py` 都可以直接在 Colab 里跑（粘贴到 cell，Ctrl+Enter）：
