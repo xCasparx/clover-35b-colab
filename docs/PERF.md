@@ -134,6 +134,32 @@ Turing 永远走串行 `ar` 路径。`patches/0001-gdn-fp16-turing.patch` 把它
 
 **但它救不了 BD**：块前向 267ms 仍是 AR 单步的 10.5 倍，而 BD 每块要 K+1 次前向。
 
+
+### CUDA Graph（`-DGGML_CUDA_GRAPHS=ON`）
+
+llama.cpp 的 CUDA Graph 要求 **Volta(sm_70) 以上**，T4 支持。但它是**编译期开关**，
+不是环境变量（`GGML_CUDA_USE_GRAPHS` 是宏，运行时只能靠 `GGML_CUDA_DISABLE_GRAPHS` 关掉）。
+
+关键：**图是在同一形状第二次调用时才捕获**，所以只有「反复跑相同 token 数」才吃得到。
+
+固定 26-token prompt 重复 10 次（`cache_prompt=false`）：
+
+```
+前 3 次中位  296 ms
+后 5 次中位  196 ms     ← -34%
+```
+
+| | fwd32 | fwd112 | 解码 |
+| --- | ---: | ---: | ---: |
+| 无图（fp16） | 267 ms | 526 ms | 39.3 t/s |
+| 有图（稳态） | **~196-213 ms** | 499 ms | 39.2 t/s |
+
+- 摊薄后：边际 **2.88 ms/token**，固定 **176 ms**
+- 解码无变化（单 token 形状固定，本来就已经吃到图）
+- **对 BD 是实打实的收益**：每一步都是 32 token 同形状，从第 3 步起都走图
+
+现成二进制：[`bin-t4-graphs`](https://github.com/xCasparx/clover-35b-colab/releases/tag/bin-t4-graphs)
+
 ## 五、复现方法
 
 仓库里的 `probe*.py` / `sweep*.py` 都可以直接在 Colab 里跑（粘贴到 cell，Ctrl+Enter）：

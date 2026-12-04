@@ -52,6 +52,7 @@ master 已合并 `clover_moe`（PR #31306），但它只建 733 个张量，而�
 | --- | --- | --- |
 | [`bin-t4`](https://github.com/xCasparx/clover-35b-colab/releases/tag/bin-t4) | 通用 | 上游原版，Ampere/Ada 首选 |
 | [`bin-t4-fp16`](https://github.com/xCasparx/clover-35b-colab/releases/tag/bin-t4-fp16) | **Turing（T4 等）** | 打了 `patches/0001-gdn-fp16-turing.patch`，32-token 块前向快 1.82× |
+| [`bin-t4-graphs`](https://github.com/xCasparx/clover-35b-colab/releases/tag/bin-t4-graphs) | **Turing，推荐** | 同上 + CUDA Graph，同形状重复调用再快 34%（296→196ms） |
 
 原始说明：[`bin-t4`](https://github.com/xCasparx/clover-35b-colab/releases/tag/bin-t4)
 —— 48.7 MB，在 Kaggle T4（cc 7.5）上编出来的 `llama-server` + 共享库。
