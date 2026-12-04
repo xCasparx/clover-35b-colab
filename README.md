@@ -5,14 +5,47 @@
 
 不是包装脚本，是踩完全部坑之后能复现的最小集合。
 
+
+---
+
+## 性能结论（2026-12-05 实测，已封闭）
+
+**T4 上 39~41 tok/s 是这套引擎的现实上限。** 本轮从 31.7 提到 40.9（**+29%**），
+块前向快了 **1.82×**，但**块扩散仍然打不过自回归**（0.43×，结构性原因）。
+
+**最快的启动参数：**
+
+```bash
+llama-server -m clover.gguf -ngl 99 -c 8192 --jinja \
+  -fa on -ctk q8_0 -ctv q8_0 -t 2
+```
+
+`-t 2` 比默认的 `-t $(nproc)` 快 **25~29%**（线程越多越慢）。
+
+**三个预编译包（按显卡选）：**
+
+| release | 适用 | 说明 |
+| --- | --- | --- |
+| [`bin-t4`](https://github.com/xCasparx/clover-35b-colab/releases/tag/bin-t4) | Ampere/Ada | 上游原版 |
+| [`bin-t4-fp16`](https://github.com/xCasparx/clover-35b-colab/releases/tag/bin-t4-fp16) | Turing | fp16 GDN 补丁，块前向 1.82× |
+| [`bin-t4-graphs`](https://github.com/xCasparx/clover-35b-colab/releases/tag/bin-t4-graphs) | Turing，**推荐** | 再加 CUDA Graph，同形状重复 -34% |
+
+**为什么块扩散不行**：MoE 的批量摊薄上限由专家多样性决定（32 token 期望命中 68/256 个专家
+→ 摊薄 3.7×），而 BD 每块需要 K+1=9 次前向。**BD 是稠密模型的技术。**
+
+**为什么调参到此为止**：解码是**延迟绑定**——读取量减半只快 12%、GPU util 58%、
+算力占用 0.4%、graph launch 只占 3%。唯一有量级收益的方向是算子融合，要重写 ggml 的 CUDA 图。
+
+完整数据、逐项排除、以及**踩过的坑**见 [`docs/PERF.md`](docs/PERF.md) 与 [`bench/README.md`](bench/README.md)。
+
 ---
 
 ## 它能做到什么
 
 | 能力 | 状态 | 速度（T4） |
 | --- | --- | --- |
-| 自回归对话（llama.cpp） | 可用 | **17–22 tok/s** |
-| 区块扩散去噪（自己写的 BD 驱动） | 可用 | **2–3 tok/s** |
+| 自回归对话（llama.cpp） | 可用 | **39–41 tok/s**（最优配置，见下） |
+| 区块扩散去噪（自己写的 BD 驱动） | 可用但**不划算** | 理论 16.7 tok/s（0.43× AR） |
 | 流式输出 + 思考过程折叠 | 可用 | — |
 | 生成 HTML → 右侧实时预览 | 可用 | — |
 | 官方 SGLang 双模式（BD + 自推测） | ❌ 需 80 GB GPU | — |
