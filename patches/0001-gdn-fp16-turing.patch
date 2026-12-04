@@ -1,0 +1,118 @@
+--- /tmp/gdn-orig.cu	2026-12-04 20:56:31
++++ llamasrc/ggml/src/ggml-cuda/gated-delta-net-mma.cu	2026-12-04 21:21:05
+@@ -6,7 +6,7 @@
+ 
+ namespace ggml_cuda_gated_delta_net_mma {
+ constexpr int D = 128;
+-using bf16      = nv_bfloat16;
++using bf16      = half;
+ 
+ template <int R, int C> struct matrix {
+ #ifdef GGML_USE_HIP
+@@ -20,7 +20,7 @@
+ #ifdef GGML_USE_HIP
+         return r * alloc + c;
+ #else
+-        return 2 * ggml_cuda_mma::swizzle<C / 2, nv_bfloat162>(r * (C / 2) + c / 2, r) + c % 2;
++        return 2 * ggml_cuda_mma::swizzle<C / 2, half2>(r * (C / 2) + c / 2, r) + c % 2;
+ #endif // GGML_USE_HIP
+     }
+ 
+@@ -30,19 +30,19 @@
+         store(r, c + 1, x.y);
+ #else
+         const int    i                            = index(r, c);
+-        const auto   h                            = __float22bfloat162_rn(x);
+-        const float2 rounded                      = __bfloat1622float2(h);
+-        *reinterpret_cast<nv_bfloat162 *>(hi + i) = h;
+-        *reinterpret_cast<nv_bfloat162 *>(lo + i) =
+-            __float22bfloat162_rn(make_float2(x.x - rounded.x, x.y - rounded.y));
++        const auto   h                            = __float22half2_rn(x);
++        const float2 rounded                      = __half22float2(h);
++        *reinterpret_cast<half2 *>(hi + i) = h;
++        *reinterpret_cast<half2 *>(lo + i) =
++            __float22half2_rn(make_float2(x.x - rounded.x, x.y - rounded.y));
+ #endif // GGML_USE_MUSA
+     }
+ 
+     __device__ __forceinline__ void store(int r, int c, float x) {
+         const int  i = index(r, c);
+-        const bf16 h = __float2bfloat16(x);
++        const bf16 h = __float2half(x);
+         hi[i]        = h;
+-        lo[i]        = __float2bfloat16(x - __bfloat162float(h));
++        lo[i]        = __float2half(x - __half2float(h));
+     }
+ };
+ 
+@@ -65,12 +65,12 @@
+ using namespace ggml_cuda_mma;
+ #ifdef GGML_USE_HIP
+ using acc    = tile<16, 16, float, DATA_LAYOUT_J_MAJOR>;
+-using a_tile = tile<16, 8, nv_bfloat162, get_input_data_layout()>;
++using a_tile = tile<16, 8, half2, get_input_data_layout()>;
+ using b_tile = a_tile;
+ #else
+ using acc    = tile<16, 8, float>;
+-using a_tile = tile<16, 8, nv_bfloat162>;
+-using b_tile = tile<8, 8, nv_bfloat162>;
++using a_tile = tile<16, 8, half2>;
++using b_tile = tile<8, 8, half2>;
+ #endif // GGML_USE_HIP
+ 
+ template <class tile_t, bool TRANS, int R, int C>
+@@ -91,7 +91,7 @@
+             const int  r = row + tile_t::get_i(i), c = col + 2 * tile_t::get_j(i);
+             const bf16 x = data[m.index(c, r)];
+             const bf16 y = data[m.index(c + 1, r)];
+-            t.x[i]       = __float22bfloat162_rn(make_float2(__bfloat162float(x), __bfloat162float(y)));
++            t.x[i]       = __float22half2_rn(make_float2(__half2float(x), __half2float(y)));
+         }
+     }
+ #else
+@@ -100,11 +100,11 @@
+         const int  r = row + tile_t::get_i(i), c = col + 2 * tile_t::get_j(i);
+         const bf16 x = data[TRANS ? m.index(c, r) : m.index(r, c)];
+         const bf16 y = data[TRANS ? m.index(c + 1, r) : m.index(r, c + 1)];
+-        t.x[i]       = __float22bfloat162_rn(make_float2(__bfloat162float(x), __bfloat162float(y)));
++        t.x[i]       = __float22half2_rn(make_float2(__half2float(x), __half2float(y)));
+     }
+ #endif // AMD_MFMA_AVAILABLE
+ #else
+-    const auto * packed = reinterpret_cast<const nv_bfloat162 *>(data);
++    const auto * packed = reinterpret_cast<const half2 *>(data);
+     if constexpr (TRANS) {
+         load_ldmatrix_trans_swizzled<C / 2>(t, packed, col * (C / 2) + row / 2);
+     } else {
+@@ -373,7 +373,7 @@
+             const int t = i / V;
+             const int v = i % V;
+             const int j = s.scratch.solved.index(t, v);
+-            const float x = __bfloat162float(s.scratch.solved.hi[j]) + __bfloat162float(s.scratch.solved.lo[j]);
++            const float x = __half2float(s.scratch.solved.hi[j]) + __half2float(s.scratch.solved.lo[j]);
+             s.delta.store(t, v, x * expf(s.prefix[valid - 1] - s.prefix[t]));
+         }
+         __syncthreads();
+@@ -436,7 +436,7 @@
+ 
+ static gdn_path select_gdn_mma_path(int device, const ggml_cuda_gdn_mma_args & a) {
+     GGML_ASSERT(device >= 0 && device < GGML_CUDA_MAX_DEVICES);
+-    if (!a.eligible || a.H_k != 16 || (a.H != 16 && a.H != 32 && a.H != 48 && a.H != 64) || a.n_tokens < 64 ||
++    if (!a.eligible || a.H_k != 16 || (a.H != 16 && a.H != 32 && a.H != 48 && a.H != 64) || a.n_tokens < 16 ||
+         a.n_tokens > INT64_MAX - 32 || a.rq3 <= 0 || a.n_seqs <= 0 || a.n_seqs > INT_MAX / (a.H * 4)) {
+         return gdn_path::ar;
+     }
+@@ -466,8 +466,11 @@
+     return gdn_path::ar;
+ #else
+     // Enable only architectures benchmarked for this schedule. MMA support alone does not imply a speedup.
+-    if (!ampere_mma_available(info.cc) ||
+-        (info.cc != GGML_CUDA_CC_AMPERE_GA10X && info.cc != GGML_CUDA_CC_ADA_LOVELACE &&
++    // CLOVER-PATCH: 允许 Turing(sm_75)。mma.cuh 里 half2 的 mma 有 Turing fallback
++    // (m16n8k8 × 2)，而 bf16 版本已整体替换为 fp16，Turing 的 fp16 tensor core 可用。
++    if (!turing_mma_available(info.cc) ||
++        (info.cc != GGML_CUDA_CC_TURING &&
++         info.cc != GGML_CUDA_CC_AMPERE_GA10X && info.cc != GGML_CUDA_CC_ADA_LOVELACE &&
+          info.cc != GGML_CUDA_CC_BLACKWELL && info.cc != GGML_CUDA_CC_GB10)) {
+         return gdn_path::ar;
+     }
