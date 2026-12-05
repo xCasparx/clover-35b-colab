@@ -19,6 +19,7 @@
 #include "llama.h"
 
 static double g_rest_ms = 0.0;   // TIMING
+static int    g_ovr_experts = 0;   // 0 = 不覆盖
 static long   g_rest_n  = 0;
 
 #include <algorithm>
@@ -82,6 +83,17 @@ static bool init(Engine & E, const std::string & path, int ngl, int n_ctx, int b
     llama_backend_init();
     auto mp = llama_model_default_params();
     mp.n_gpu_layers = ngl;
+    static llama_model_kv_override kvo[2];
+    if (g_ovr_experts > 0) {
+        memset(&kvo, 0, sizeof(kvo));
+        snprintf(kvo[0].key, sizeof(kvo[0].key), "clover_moe.expert_used_count");
+        kvo[0].tag = LLAMA_KV_OVERRIDE_TYPE_INT;
+        kvo[0].val_i64 = g_ovr_experts;
+        snprintf(kvo[1].key, sizeof(kvo[1].key), "llama.expert_used_count");
+        kvo[1].tag = LLAMA_KV_OVERRIDE_TYPE_INT;
+        kvo[1].val_i64 = g_ovr_experts;
+        mp.kv_overrides = kvo;
+    }
     E.model = llama_model_load_from_file(path.c_str(), mp);
     if (!E.model) return false;
     E.vocab = llama_model_get_vocab(E.model);
@@ -398,6 +410,7 @@ int main(int argc, char ** argv) {
         else if (a == "--thresh") thresh = std::stof(next());
         else if (a == "--steps") max_steps = std::stoi(next());
         else if (a == "--joint") joint = std::stof(next());
+        else if (a == "--experts") g_ovr_experts = std::stoi(next());
         else if (a == "--replay") replay = true;
         else if (a == "--snapshot") replay = false;
         else if (a == "--ondevice") ondevice = true;
