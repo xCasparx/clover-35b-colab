@@ -280,10 +280,20 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
         int accept = E.block;
         if (E.s2d2) {
             std::vector<char> all_logits(E.block, 1);
-            llama_memory_clear(E.mem, true);
-            if (!decode_block(E, seq, blk, all_logits, true)) {
-                fprintf(stderr, "[bd] verify decode failed\n");
-                return false;
+            // 验证器不要 clear + 全量重编前缀（O(n)，比草稿还贵）。
+            // 和步进循环一样：丢掉块窗口的 KV + 恢复递推状态，只编这 block 个 token。
+            if (use_snap) {
+                llama_memory_seq_rm(E.mem, 0, (llama_pos) seq.size(), -1);
+                if (!restore(E) || !decode_block(E, seq, blk, all_logits, false)) {
+                    fprintf(stderr, "[bd] verify decode failed\n");
+                    return false;
+                }
+            } else {
+                llama_memory_clear(E.mem, true);
+                if (!decode_block(E, seq, blk, all_logits, true)) {
+                    fprintf(stderr, "[bd] verify decode failed\n");
+                    return false;
+                }
             }
             ++total_steps;
             for (int i = 0; i < E.block; ++i) {
