@@ -5,13 +5,13 @@
 //   2. 每个块填满 mask_token，然后循环：
 //        回到「块之前的干净状态」→ 只跑这 32 个 token → 取 logits
 //        → 屏蔽 mask_token → 贪心 argmax → softmax 置信度
-//        → 置信度 > threshold 的位置提交，至少提交最自信的一个
+//        → 按置信度降序，取「累积联合置信度 >= joint」的最长前缀一起提交
 //        直到整块定稿
 //   3. 定稿的块写进 cache，快照新状态，进入下一块
 //
-// 关键：混合 GDN 的递推状态没法可靠地「部分回滚」（llama_memory_seq_rm 会
-// 回报成功但后续 decode 失败/被污染）。所以用整段序列状态快照
-// （llama_state_seq_get_data / set_data）拿干净状态——比每步重编前缀快得多。
+// 关键：混合 GDN 的递推状态没法按位置回滚，所以每步要回到「块之前」的干净状态。
+// 做法：PARTIAL_ONLY 快照（只存递推状态，不碰 KV）+ llama_memory_seq_rm
+// 丢掉块窗口的 KV。实测回滚 ~20ms/步，前向 ~105ms，CPU logit ~49ms。
 //
 // 两种模式：
 //   clover-bd -m ... -p "..."     单次生成
@@ -75,7 +75,6 @@ struct Engine {
     bool  ondevice = false;      // 状态快照留在显存（可能包含递推部分）
     bool  s2d2 = false;          // 自推测：块去噪当 drafter，AR 校验当 verifier
     int   draft_steps = 6;       // drafter 步数上限
-    float thresh = THRESHOLD;
     std::vector<uint8_t> snap;   // 块之前的干净状态快照
 };
 
@@ -112,7 +111,6 @@ static bool init(Engine & E, const std::string & path, int ngl, int n_ctx, int b
     E.batch     = llama_batch_init(std::max(n_ctx, block), 0, 1);
     E.n_vocab   = llama_vocab_n_tokens(E.vocab);
     E.block     = block;
-    E.thresh    = thresh;
     E.max_steps = std::min(max_steps, block);
     E.n_ctx     = n_ctx;
     E.replay    = replay;
@@ -380,9 +378,14 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
         if (accept <= 0) break;            // 防御：一个都没接受
     }
 
-    fprintf(stderr, "[bd] cpu-logit avg = %.1f ms/step (%.1fs total, %.0f%% of gen)\n",
-            g_logit_ms / std::max(1L, (long) total_steps), g_logit_ms / 1000.0,
-            100.0 * g_logit_ms / std::max(1.0, now_ms() - t0));
+    {
+        const double nst = std::max(1, total_steps);
+        const double gen = std::max(1.0, now_ms() - t0);
+        fprintf(stderr, "[bd] breakdown per step: fwd %.1f ms | cpu-logit %.1f ms | restore %.1f ms\n",
+                t_fwd / nst, g_logit_ms / nst, t_rest / nst);
+        fprintf(stderr, "[bd]   (cpu-logit %.0f%% of gen, restore %.0f%%)\n",
+                100.0 * g_logit_ms / gen, 100.0 * t_rest / gen);
+    }
     secs     = (now_ms() - t0) / 1000.0;
     n_tokens = (int) out.size();
     n_steps  = total_steps;
@@ -404,7 +407,6 @@ int main(int argc, char ** argv) {
     std::string model_path, prompt;
     int   n_predict = 512, ngl = 99, n_ctx = 4096, block = BLOCK, max_steps = BLOCK;
     float joint = 0.30f;
-    float thresh = THRESHOLD;
     bool  serve = false, replay = true, ondevice = false, s2d2 = false;
     int   draft_steps = 6;
 
@@ -417,7 +419,7 @@ int main(int argc, char ** argv) {
         else if (a == "-ngl") ngl      = std::stoi(next());
         else if (a == "-c") n_ctx      = std::stoi(next());
         else if (a == "--block") block = std::stoi(next());
-        else if (a == "--thresh") thresh = std::stof(next());
+        else if (a == "--thresh") thresh = std::stof(next());   // 已废弃，保留解析不报错
         else if (a == "--steps") max_steps = std::stoi(next());
         else if (a == "--joint") joint = std::stof(next());
         else if (a == "--experts") g_ovr_experts = std::stoi(next());
@@ -439,8 +441,8 @@ int main(int argc, char ** argv) {
     E.s2d2 = s2d2;
     E.draft_steps = draft_steps > 0 ? draft_steps : 6;
     E.joint = joint;
-    fprintf(stderr, "[bd] ready (block=%d thresh=%.2f ctx=%d mode=%s%s%s)\n",
-            block, thresh, n_ctx, replay ? "replay" : "snapshot",
+    fprintf(stderr, "[bd] ready (block=%d joint=%.2f ctx=%d mode=%s%s%s)\n",
+            block, joint, n_ctx, replay ? "replay" : "snapshot",
             ondevice ? "/on-device" : "", s2d2 ? " +S2D2" : "");
 
     if (!serve) {
