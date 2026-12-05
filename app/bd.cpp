@@ -206,7 +206,8 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
     std::vector<llama_token> seq = toks;
     std::vector<llama_token> out;
     std::vector<int16_t> hist(E.n_vocab, 0);
-    std::vector<float>   adj_buf;   // 直索引，避免每词一次哈希查找
+    std::vector<float>   adj_buf;
+    std::vector<llama_token> pos_stub;   // 仅用于给 decode_block 提供基准位置   // 直索引，避免每词一次哈希查找
     int total_steps = 0, blocks = 0;
     bool use_snap = !E.replay && snapshot(E);
     double t_rest = 0, t_fwd = 0;   // TIMING
@@ -230,10 +231,14 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
                 with_prefix = false;
                 double _t = now_ms();
                 // 只丢掉块窗口的 KV（前缀保持不动），再恢复递推状态
-                llama_memory_seq_rm(E.mem, 0, (llama_pos) seq.size(), -1);
-                ok = restore(E);
+                if (!llama_memory_seq_rm(E.mem, 0, (llama_pos) seq.size(), -1)) {
+                    // 丢不掉块窗口就别用快照路径，退回全量重编
+                    use_snap = false; with_prefix = true;
+                } else {
+                    ok = restore(E);
+                }
                 t_rest += now_ms() - _t;   // TIMING
-                if (ok) {
+                if (ok && !with_prefix) {
                     _t = now_ms();
                     ok = decode_block(E, seq, blk, pending, false);
                     t_fwd += now_ms() - _t;   // TIMING
@@ -317,8 +322,8 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
             // 验证器不要 clear + 全量重编前缀（O(n)，比草稿还贵）。
             // 和步进循环一样：丢掉块窗口的 KV + 恢复递推状态，只编这 block 个 token。
             if (use_snap) {
-                llama_memory_seq_rm(E.mem, 0, (llama_pos) seq.size(), -1);
-                if (!restore(E) || !decode_block(E, seq, blk, all_logits, false)) {
+                if (!llama_memory_seq_rm(E.mem, 0, (llama_pos) seq.size(), -1) || !restore(E) ||
+                    !decode_block(E, seq, blk, all_logits, false)) {
                     fprintf(stderr, "[bd] verify decode failed\n");
                     return false;
                 }
@@ -370,19 +375,21 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
             // 只重编本块定稿的 n_new 个 token（O(block)），前缀 KV 原样保留。
             // 早先版本用 accept（=E.block）当下标，eog 提前退出时会算错 -> 输出退化。
             const size_t n_new = seq.size() - block_start;
-            std::vector<llama_token> prefix(seq.begin(), seq.begin() + block_start);
             std::vector<llama_token> committed(seq.begin() + block_start, seq.end());
             std::vector<char>        none_log(n_new, 0);
-            llama_memory_seq_rm(E.mem, 0, (llama_pos) block_start, -1);
-            if (n_new > 0 && restore(E) &&
-                decode_block(E, prefix, committed, none_log, false) && snapshot(E)) {
+            // 只丢块窗口的 KV。失败必须降级，否则会在旧位置上重复写。
+            const bool rm_ok = llama_memory_seq_rm(E.mem, 0, (llama_pos) block_start, -1);
+            // 前缀内容用不到（with_prefix=false 时只需 seq.size() 当基准位置），
+            // 用 stub 避免每块复制整个前缀。
+            pos_stub.resize(block_start);
+            if (rm_ok && restore(E) &&
+                (n_new == 0 || decode_block(E, pos_stub, committed, none_log, false)) &&
+                snapshot(E)) {
                 // ok
-            } else if (n_new == 0) {
-                // 没提交任何 token，状态本来就是干净的
-                if (!snapshot(E)) use_snap = false;
             } else {
                 use_snap = false;
-                fprintf(stderr, "[bd] snapshot refresh failed, falling back to replay\n");
+                fprintf(stderr, "[bd] snapshot refresh failed (rm=%d), falling back to replay\n",
+                        (int) rm_ok);
             }
             g_refresh_ms += now_ms() - _tr;
         }
