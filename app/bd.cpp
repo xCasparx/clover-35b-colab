@@ -322,12 +322,11 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
         // 不做这一步的话，下一块的 restore 会退回旧状态，位置跳变 ->
         // "the tokens of sequence 0 in the input batch have inconsistent sequence positions"
         // 注意：不能 llama_memory_clear 之后全量重编 —— 那是 O(n)，块越小越亏。
-        if (use_snap && accept > 0) {
-            std::vector<llama_token> prefix(seq.begin(), seq.end() - accept);
-            std::vector<llama_token> committed(seq.end() - accept, seq.end());
-            std::vector<char>        none_log(committed.size(), 0);
-            llama_memory_seq_rm(E.mem, 0, (llama_pos) prefix.size(), -1);
-            if (restore(E) && decode_block(E, prefix, committed, none_log, false) && snapshot(E)) {
+        if (use_snap) {
+            std::vector<llama_token> none_tok;
+            std::vector<char>        none_log;
+            llama_memory_clear(E.mem, true);
+            if (decode_block(E, seq, none_tok, none_log, true) && snapshot(E)) {
                 // ok
             } else {
                 use_snap = false;
