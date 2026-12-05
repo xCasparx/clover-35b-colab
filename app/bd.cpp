@@ -396,9 +396,6 @@ int main(int argc, char ** argv) {
             fprintf(stderr, "gen failed\n"); return 1;
         }
         printf("%s\n", txt.c_str());
-        fprintf(stderr, "[bd] timing: restore=%.2fs fwd=%.2fs (%.0f%%) gen=%.2fs\n",
-            t_rest / 1000.0, t_fwd / 1000.0,
-            100.0 * t_fwd / (t_rest + t_fwd + 1e-9), (now_ms() - t0) / 1000.0);
     fprintf(stderr, "[bd] %d tokens, %d blocks, %d steps, %.1fs, %.2f tok/s\n",
                 nt, nb, ns, sec, nt / (sec > 0 ? sec : 1));
         return 0;
