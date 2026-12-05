@@ -21,7 +21,8 @@
 static double g_rest_ms = 0.0;   // TIMING
 static int    g_ovr_experts = 0;   // 0 = 不覆盖
 static long   g_rest_n  = 0;
-static double g_logit_ms = 0.0;   // CPU 侧 logit 处理耗时
+static double g_logit_ms = 0.0;
+static double g_refresh_ms = 0.0;  // 每块定稿后的重编 + 快照
 
 #include <algorithm>
 #include <chrono>
@@ -364,6 +365,7 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
         // "the tokens of sequence 0 in the input batch have inconsistent sequence positions"
         // 注意：不能 llama_memory_clear 之后全量重编 —— 那是 O(n)，块越小越亏。
         if (use_snap) {
+            const double _tr = now_ms();
             std::vector<llama_token> none_tok;
             std::vector<char>        none_log;
             llama_memory_clear(E.mem, true);
@@ -373,6 +375,7 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
                 use_snap = false;
                 fprintf(stderr, "[bd] snapshot refresh failed, falling back to replay\n");
             }
+            g_refresh_ms += now_ms() - _tr;
         }
         ++blocks;
         if (accept <= 0) break;            // 防御：一个都没接受
@@ -381,8 +384,10 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
     {
         const double nst = std::max(1, total_steps);
         const double gen = std::max(1.0, now_ms() - t0);
-        fprintf(stderr, "[bd] breakdown per step: fwd %.1f ms | cpu-logit %.1f ms | restore %.1f ms\n",
-                t_fwd / nst, g_logit_ms / nst, t_rest / nst);
+        fprintf(stderr, "[bd] breakdown per step: fwd %.1f | cpu-logit %.1f | restore %.1f | refresh %.1f ms\n",
+                t_fwd / nst, g_logit_ms / nst, t_rest / nst, g_refresh_ms / nst);
+        fprintf(stderr, "[bd]   refresh total %.1fs over %d blocks (%.0f%% of gen)\n",
+                g_refresh_ms / 1000.0, blocks, 100.0 * g_refresh_ms / gen);
         fprintf(stderr, "[bd]   (cpu-logit %.0f%% of gen, restore %.0f%%)\n",
                 100.0 * g_logit_ms / gen, 100.0 * t_rest / gen);
     }
