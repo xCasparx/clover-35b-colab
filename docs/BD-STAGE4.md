@@ -524,3 +524,67 @@ graphs OFF  6.58 tok/s   186 ms/step
 需要的是**更大的 tile、更多的 in-flight 请求**，不是更少的 kernel。
 
 这是 `ggml-cuda/mmq.cuh` / `mmvq.cuh` 级别的重写，不是应用层能做的。
+
+## 探索边界：所有旋钮都试过了
+
+### 前向成本随 token 数的缩放（`--steps 1`，n=64）
+
+| block | tok/s | steps | ms/step | ms/tok |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 3.47 | 64 | 288 | 288 |
+| 2 | 4.53 | 32 | 288 | 288 |
+| 4 | 11.03 | 16 | 288 | 288 |
+| 8 | 19.64 | 8 | 412 | 52 |
+| 16 | 23.30 | 4 | 625 | 39 |
+
+**1~4 个 token 的前向成本完全相同（288ms）—— 纯延迟绑定。**
+8 和 16 才开始摊薄，但那时每块的重编码（O(n)）也开始计入。
+
+### 大块少步：快，但质量崩
+
+| 配置 | tok/s | 输出结尾 |
+| --- | ---: | --- |
+| blk=16 steps=2 | 17.54 | `keeper keeper keeper keeper…` |
+| blk=16 steps=3 | 13.17 | `keeper keeper keeper keeper…` |
+| blk=16 steps=4 | 12.25 | `keeper keeper keeper keeper…` |
+| blk=32 steps=4 | 13.87 | `al,al,al,al,al,al…` |
+| blk=32 steps=6 | 11.30 | `keeper keeper keeper keeper…` |
+
+### KV 类型 / flash attention：全在噪声内
+
+| 配置 | tok/s | ms/step |
+| --- | ---: | ---: |
+| fa on, kv q8_0 | 6.70 | 181 |
+| fa on, kv f16 | 6.79 | 178 |
+| fa off, kv f16 | 6.71 | 182 |
+| fa on, kv q4_0 | 6.44 | 198 |
+
+### MMQ vs cuBLAS：完全一样
+
+| 配置 | tok/s | ms/step |
+| --- | ---: | ---: |
+| MMQ（默认） | 6.57 | 186 |
+| FORCE_CUBLAS | 6.57 | 186 |
+| FORCE_MMQ | 6.59 | 185 |
+
+## 最终边界
+
+**质量与速度的权衡曲线**（同一 prompt，n=256~512）：
+
+| 步数/token | 速度 | 质量 |
+| ---: | ---: | --- |
+| 0.85（block=8，7 步） | **6.3 tok/s** | 连贯 |
+| 0.25（block=16，4 步） | 12.3 tok/s | 崩（重复） |
+| 0.13（block=16，2 步） | 17.5 tok/s | 崩（重复） |
+
+**质量墙在 0.85 步/token 附近，任何低于它的配置都退化成重复。**
+
+## 试过的全部手段（无一例外）
+
+块大小 1/2/4/8/16/32 · 步数 1/2/3/4/6/8/24/32 · 阈值 0.4/0.6/0.8/0.95 ·
+联合置信度 0.15/0.3/0.5/0.99 · 专家数 2/4/8 · KV q4/q8/f16 · FA on/off ·
+MMQ/cuBLAS/force · CUDA Graph on/off · 部分/全量状态回滚 · S2D2 K=4/6 ·
+Qwen3-0.6B 推测解码 · SetCommit 联合提交
+
+**结论：这颗模型在 T4 上的 BD 最优解是 6.3 tok/s，且不能更快——不是因为没找到参数，
+而是因为「每 token 至少 0.85 次完整前向」这个算法常数。**
