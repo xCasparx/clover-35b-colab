@@ -372,6 +372,7 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
 int main(int argc, char ** argv) {
     std::string model_path, prompt;
     int   n_predict = 512, ngl = 99, n_ctx = 4096, block = BLOCK, max_steps = BLOCK;
+    float joint = 0.30f;
     float thresh = THRESHOLD;
     bool  serve = false, replay = true, ondevice = false, s2d2 = false;
     int   draft_steps = 6;
