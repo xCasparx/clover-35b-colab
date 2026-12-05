@@ -7,12 +7,12 @@ def sh(c, t=600):
     return r.returncode, (r.stdout + r.stderr)
 
 
-sh("cd /tmp && rm -rf src && mkdir src && cd src && curl -sL "
-   "https://codeload.github.com/xCasparx/clover-35b-colab/tar.gz/refs/heads/main | tar xz")
-sh(f"g++ -O2 -std=c++17 /tmp/src/clover-35b-colab-main/app/bd.cpp "
+sh("rm -rf /tmp/rd && mkdir -p /tmp/rd && curl -sL "
+   "https://codeload.github.com/xCasparx/clover-35b-colab/tar.gz/refs/heads/main | tar xz -C /tmp/rd")
+rc, out = sh(f"g++ -O2 -std=c++17 /tmp/rd/clover-35b-colab-main/app/bd.cpp "
    f"-I/tmp/src/ggml/include -I/tmp/src/include -L{B} -lllama -lggml -lggml-base -lggml-cpu "
    f"-Wl,-rpath,{B} -o /content/bd2")
-print("built", flush=True)
+print("build rc=", rc, "" if rc == 0 else out[-400:], flush=True)
 
 LD = f"{B}:/usr/local/cuda-13.0/compat"
 P = "Write a short story about a lighthouse keeper who finds a message in a bottle."
