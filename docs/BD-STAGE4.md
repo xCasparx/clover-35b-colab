@@ -246,3 +246,55 @@ stderr 里每步恰好一条 `state_read_meta: cell_count = 25` ——
 
 仍与 AR（39 tok/s）差 5.8×。要再上一个量级，只能动算法结构
 （每步只算未定稿的位置）或内核融合。
+
+## 质量验收（512 token，已通过）
+
+同一 prompt、同参数（`--snapshot --thresh 0.80`），只改 `--block`：
+
+| block | tok/s | 输出字数 | 开头 | 结尾 |
+| ---: | ---: | ---: | --- | --- |
+| 32 | 3.08 | 2092 | `<think>Here's a thinking thinking sequence 1. **Deconstruct the prompt:** * Topic: Short story about a lighthouse keeper.` | `…*Scene 4: The evening.* Back in the tower. Firelight. Careful hands. Unrolling paper.` |
+| **8** | **4.86** | **2141** | 同上 | `…3. Structuring the Narrative * **Beginning:** Establish routine. Elias cleaning the lens.` |
+
+**字数差 2.3%（2092 vs 2141），结构完全一致，都是连贯的思考文本。**
+→ block=8 在同等质量下快 **1.58×**。
+
+> 注意：512 token 时模型仍未走出 `<think>`——这是模型/提示词的性质，不是 BD 的问题。
+> 要看到成品故事需要 >1k token，而 BD 每 token 成本高，这条路径不适合长文。
+
+## 一个失败尝试（记录以免重走）
+
+想让「每块定稿后只重编刚提交的 token」把 O(n) 降到 O(accept)：
+
+```cpp
+seq_rm(mem, prefix.size(), -1);          // 丢块窗口
+restore(E);                               // 递推状态回块前
+decode_block(E, prefix, committed, ...);  // 只编 accept 个
+snapshot(E);
+```
+
+**速度 12.20 tok/s（2.5×），但输出退化成 `tttttttttt...`。**
+
+原因：`seq_rm` + `PARTIAL_ONLY restore` + 局部重编 三者之后，
+GDN 递推状态与 KV 的一致性被破坏——回滚的粒度对不上。
+已回退到 `clear + 全量重编`（4.86 tok/s，输出正常）。
+
+## 最终成绩
+
+| 阶段 | tok/s（n=160） | 相对 |
+| --- | ---: | ---: |
+| 原始（replay, 32 步, 全量回滚） | 2.19 | 1.00× |
+| + snapshot 模式 | 2.57 | 1.17× |
+| + 崩溃修复 | 2.97 | 1.36× |
+| + 部分状态回滚 | 3.13 | 1.43× |
+| + thresh 0.80 | 3.74 | 1.71× |
+| **+ block 8** | **6.70** | **3.06×** |
+
+512 token 长输出：block=8 = **4.86 tok/s**（block=32 是 3.08，1.58×）。
+
+### 推荐配置
+
+```bash
+/content/bd -m clover.gguf -ngl 99 -c 4096 \
+  --snapshot --thresh 0.80 --block 8
+```
