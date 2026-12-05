@@ -79,3 +79,67 @@ stderr 里每步都有 25 条 `state_read_meta: cell_count = 25, dest_seq_id = 0
 ## 复现
 
 `bench/bd/` 下的脚本（`p0_bd_base.py` / `p1_steps_grid.py` / `timing_run.py` / `long_quality.py`）。
+
+---
+
+## 修复记录（2026-12-05 15:30）
+
+### 崩溃：已修
+
+根因不是 API 用法，是**状态管理缺了一步**：
+
+```cpp
+// 修复前：snapshot 只在循环前取一次，提交块之后什么都不做
+bool use_snap = !E.replay && snapshot(E);
+...
+// 提交 32 个 token 到 seq，直接进入下一块
+```
+
+下一块的 `restore` 会把状态退回到「prompt 之后」，
+但 `seq` 已经长到 prompt+32 —— 位置从 prompt 直接跳到 prompt+32，
+llama.cpp 报 `batch has inconsistent sequence positions`，
+然后 `use_snap` 被永久关掉，退回 replay 慢路径。
+
+修复（每块定稿后）：
+
+```cpp
+llama_memory_clear(E.mem, true);                    // 清空
+decode_block(E, seq, {}, {}, /*with_prefix=*/true); // 从零重编已提交序列
+snapshot(E);                                        // 重新取快照
+```
+
+**坑**：不能写成「clear → restore → 重编」——`restore` 会把刚清空的 KV 又填回旧状态，
+等于没清。必须 clear 之后直接重编。
+
+### 实测（n=256，8 块，steps=32，snapshot 模式）
+
+| | 耗时 | 吞吐 | 报错次数 |
+| --- | ---: | ---: | ---: |
+| 修复前 | 155.8 s | 1.64 tok/s | 4 |
+| **修复后** | **90.1 s** | **2.04 tok/s** | **0** |
+
+**1.73×**，而且这是纯正确性修复（不再退回 replay）。
+
+### 质量（256 token，未修前/后一致）
+
+```
+<think>
+Here's a thinking thinking sequence
+1. **Deconstruct the prompt:** - **Topic:** Short story about a lighthouse keeper.
+   * **Key event:** Finds a message in a bottle.
+2. **Brainstorming and Concept Development:**
+   - **Character:** Needs a name, a reason, a personality. Let's call him Elias.
+     He's old, lonely, maybe lonely by choice or circumstance...
+   - **Setting:** Remote location... Let's go with a storm that breaks...
+```
+
+**文本连贯了，但 256 token 仍在 `<think>` 里出不来。**
+所以「质量是否可接受」这一项还没法判定 —— 需要更长的输出（或关掉 thinking）。
+
+### 仍未做
+
+- **回滚成本**：每步 495ms 里约 295ms 是 `state_seq_set_data`（stderr 每步 25 条
+  `state_read_meta: cell_count = 25`）。`--ondevice` 无效（2.42 vs 2.53）。
+  这是 P2 的真正目标：**只回滚块内窗口**，而不是整段状态。
+- **P1 质量判定**：需要 >512 token 才能走出 thinking。
+- **P3 kernel 融合**：未开始。
