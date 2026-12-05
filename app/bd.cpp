@@ -186,6 +186,7 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
     std::unordered_map<int, int> hist;
     int total_steps = 0, blocks = 0;
     bool use_snap = !E.replay && snapshot(E);
+    double t_rest = 0, t_fwd = 0;   // TIMING
 
     double t0 = now_ms();
 
@@ -203,12 +204,21 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
             bool with_prefix = true;
             if (use_snap) {
                 with_prefix = false;
-                ok = restore(E) && decode_block(E, seq, blk, pending, false);
+                double _t = now_ms();
+                ok = restore(E);
+                t_rest += now_ms() - _t;   // TIMING
+                if (ok) {
+                    _t = now_ms();
+                    ok = decode_block(E, seq, blk, pending, false);
+                    t_fwd += now_ms() - _t;   // TIMING
+                }
                 if (!ok) { use_snap = false; with_prefix = true; }
             }
             if (with_prefix) {
                 llama_memory_clear(E.mem, true);
+                double _t = now_ms();
                 ok = decode_block(E, seq, blk, pending, true);
+                t_fwd += now_ms() - _t;   // TIMING
                 if (!ok) { fprintf(stderr, "[bd] decode failed\n"); return false; }
             }
             const int logits_base = with_prefix ? (int) seq.size() : 0;
@@ -366,7 +376,10 @@ int main(int argc, char ** argv) {
             fprintf(stderr, "gen failed\n"); return 1;
         }
         printf("%s\n", txt.c_str());
-        fprintf(stderr, "[bd] %d tokens, %d blocks, %d steps, %.1fs, %.2f tok/s\n",
+        fprintf(stderr, "[bd] timing: restore=%.2fs fwd=%.2fs (%.0f%%) gen=%.2fs\n",
+            t_rest / 1000.0, t_fwd / 1000.0,
+            100.0 * t_fwd / (t_rest + t_fwd + 1e-9), (now_ms() - t0) / 1000.0);
+    fprintf(stderr, "[bd] %d tokens, %d blocks, %d steps, %.1fs, %.2f tok/s\n",
                 nt, nb, ns, sec, nt / (sec > 0 ? sec : 1));
         return 0;
     }
