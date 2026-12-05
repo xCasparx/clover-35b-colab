@@ -73,7 +73,7 @@ struct Engine {
     float joint   = 0.30f;   // SetCommit: 提交集合的联合置信度下限
     int   n_ctx = 4096;
     bool  replay = true;         // 默认整段重放：快照路径在本模型上不可靠（见 README）
-    bool  ondevice = false;      // 状态快照留在显存（可能包含递推部分）
+    bool  ondevice = true;       // 快照留显存：62.8MB 不必过 PCIe，回滚 18.9 -> 1.2 ms
     bool  s2d2 = false;          // 自推测：块去噪当 drafter，AR 校验当 verifier
     int   draft_steps = 6;       // drafter 步数上限
     std::vector<uint8_t> snap;   // 块之前的干净状态快照
@@ -437,7 +437,7 @@ int main(int argc, char ** argv) {
     std::string model_path, prompt;
     int   n_predict = 512, ngl = 99, n_ctx = 4096, block = BLOCK, max_steps = BLOCK;
     float joint = 0.30f;
-    bool  serve = false, replay = true, ondevice = false, s2d2 = false;
+    bool  serve = false, replay = true, ondevice = true, s2d2 = false;
     int   draft_steps = 6;
 
     for (int i = 1; i < argc; ++i) {
@@ -455,6 +455,7 @@ int main(int argc, char ** argv) {
         else if (a == "--replay") replay = true;
         else if (a == "--snapshot") replay = false;
         else if (a == "--ondevice") ondevice = true;
+        else if (a == "--no-ondevice") ondevice = false;
         else if (a == "--s2d2") s2d2 = true;
         else if (a == "--draft-steps") draft_steps = std::stoi(next());
         else if (a == "--serve") serve = true;
