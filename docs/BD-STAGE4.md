@@ -411,3 +411,61 @@ N=8:  5×8 + 26 = 66ms   →  需要 a > 2.6 才划算（接受率 >33%）
 
 **T4 上 38 tok/s 就是这颗模型的实际天花板。**
 要再快只有换硬件（A100/L4 带宽翻倍）或降比特（2.9→2.4bpw，+17%）。
+
+## 文献调研 + SetCommit 实现（2026-12-05）
+
+### 找到的相关工作
+
+| 工作 | 机制 | 报告收益 |
+| --- | --- | --- |
+| **Fast-dLLM**（NVIDIA+HKU+MIT, arXiv 2505.22618） | KV cache + 置信度并行解码，training-free | 27.6×（LLaDA） |
+| **Fast-dLLM v2** | DualCache（前缀+后缀双向 KV）+ 块级并行解码 | 块扩散 2.5×，512 token 35.3 tok/s |
+| **SetCommit**（arXiv 2610.31120, 2026-10） | 联合一致性的提交集合 + 预算中立局部替换 | 1.44~1.74×，准确率 +7.4pp |
+| Fréchet Profile Decoding（arXiv 2606.02955） | 针对「并行诅咒」的解码判据 | — |
+
+SetCommit 的动机和我们观察到的现象完全一致：
+
+> tokens that appear reliable **individually** may be **jointly inconsistent**,
+> while premature commitments can prevent later context-dependent refinement.
+
+### 实现：联合置信度前缀提交
+
+把「每个位置独立判断 `conf > thresh`」换成「按置信度降序，取累积乘积 ≥ `--joint` 的最长前缀」：
+
+```cpp
+std::sort(ord.begin(), ord.end(), [&](int a, int b) { return conf[a] > conf[b]; });
+int moved = 0; double cum = 1.0;
+for (int idx : ord) {
+    double c = std::max(1e-6, (double) conf[idx]);
+    if (moved > 0 && cum * c < (double) E.joint) break;
+    cum *= c;
+    blk[idx] = pred[idx]; pending[idx] = 0; --left; ++moved;
+}
+```
+
+### 实测（block=8，n=384）
+
+| joint | tok/s | steps | st/blk | chars | 质量 |
+| ---: | ---: | ---: | ---: | ---: | --- |
+| 0.50 | 5.01 | 345 | 7.2 | 1785 | 基本连贯（尾部有轻微重复） |
+| 0.30 | 6.10 | 183 | 2.1 | 2654 | **崩**（`bottle bottle bottle…`） |
+| — 基线（逐点 thresh 0.80） | 4.78 | 438 | 6.8 | 2141 | 连贯 |
+
+**联合提交规则没有带来论文里的 1.44~1.74×。**
+
+### 为什么
+
+SetCommit 论文的收益有一半来自 **「预算中立局部替换」**——
+允许后续步骤推翻早期已提交的脆弱 token。我只实现了前半（联合集合），
+没实现后半（可撤销），所以「早期提交污染上下文」的问题依然存在。
+
+而「可撤销」要求把已提交 token 的 KV 也回滚，在 GDN 这种递推结构上
+代价很高（正是我们 P2 撞到的那堵墙）。
+
+另外论文的模型是 LLaDA-8B / Dream-7B（纯 attention），
+没有 GDN 递推状态，KV 可以精确回滚；Clover 是 hybrid，回滚粒度对不上。
+
+### 结论
+
+**文献里的加速手段（KV cache 复用、并行解码、联合提交）都依赖「状态可精确回滚」这个前提。
+Clover 的 GDN 递推状态打破了这个前提**，这是所有方案在这颗模型上收效甚微的共同原因。
