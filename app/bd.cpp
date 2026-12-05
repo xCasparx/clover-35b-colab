@@ -22,7 +22,8 @@ static double g_rest_ms = 0.0;   // TIMING
 static int    g_ovr_experts = 0;   // 0 = 不覆盖
 static long   g_rest_n  = 0;
 static double g_logit_ms = 0.0;
-static double g_refresh_ms = 0.0;  // 每块定稿后的重编 + 快照
+static double g_refresh_ms = 0.0;
+static int    g_logit_k = 0;   // >0 时只给前 K 个 pending 位置算 logits（测量用）
 
 #include <algorithm>
 #include <chrono>
@@ -228,11 +229,20 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
         while (left > 0 && steps < step_cap) {
             bool ok = false;
             bool with_prefix = true;
+            // 测量用：只给前 g_logit_k 个 pending 位置算 logits（g_logit_k=0 表示全部）
+            std::vector<char> want = pending;
+            if (g_logit_k > 0) {
+                int cnt = 0;
+                for (int i = 0; i < E.block; ++i) {
+                    if (!pending[i]) continue;
+                    if (cnt++ >= g_logit_k) want[i] = 0;
+                }
+            }
             if (use_snap && state_clean) {
                 // 上一块 refresh 之后状态已经是干净的前缀，直接解码，省一次回滚
                 with_prefix = false;
                 double _t = now_ms();
-                ok = decode_block(E, seq, blk, pending, false);
+                ok = decode_block(E, seq, blk, want, false);
                 t_fwd += now_ms() - _t;
             } else if (use_snap) {
                 with_prefix = false;
@@ -247,7 +257,7 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
                 t_rest += now_ms() - _t;   // TIMING
                 if (ok && !with_prefix) {
                     _t = now_ms();
-                    ok = decode_block(E, seq, blk, pending, false);
+                    ok = decode_block(E, seq, blk, want, false);
                     t_fwd += now_ms() - _t;   // TIMING
                 }
                 if (!ok) { use_snap = false; with_prefix = true; }
@@ -255,7 +265,7 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
             if (with_prefix) {
                 llama_memory_clear(E.mem, true);
                 double _t = now_ms();
-                ok = decode_block(E, seq, blk, pending, true);
+                ok = decode_block(E, seq, blk, want, true);
                 t_fwd += now_ms() - _t;   // TIMING
                 if (!ok) { fprintf(stderr, "[bd] decode failed\n"); return false; }
             }
@@ -452,6 +462,7 @@ int main(int argc, char ** argv) {
         else if (a == "--steps") max_steps = std::stoi(next());
         else if (a == "--joint") joint = std::stof(next());
         else if (a == "--experts") g_ovr_experts = std::stoi(next());
+        else if (a == "--logit-k") g_logit_k = std::stoi(next());
         else if (a == "--replay") replay = true;
         else if (a == "--snapshot") replay = false;
         else if (a == "--ondevice") ondevice = true;
