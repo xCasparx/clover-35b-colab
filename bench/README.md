@@ -59,3 +59,38 @@
 5. **第一次测的 baseline 常常是假的**（GPU 刚跑完 ncu 还热着），A/B 必须交替做两轮。
 6. **CUDA graph 是编译期开关**（`-DGGML_CUDA_GRAPHS=ON`），
    `GGML_CUDA_USE_GRAPHS` 是宏不是环境变量；运行时只能靠 `GGML_CUDA_DISABLE_GRAPHS` 关掉。
+
+---
+
+## `bench_bd.py` — BD 驱动统一入口（阶段 4）
+
+替代之前散落的一次性脚本。三种模式：
+
+```bash
+python3 bench/bench_bd.py grid     # 扫 block / joint / experts
+python3 bench/bench_bd.py spec     # 小模型推测解码（Qwen3-0.6B 草稿）
+python3 bench/bench_bd.py deploy   # 一键部署（二进位 + 模型 + 头文件 + 编译）
+```
+
+`redeploy.py` 是部署本体（换 Colab 账号后用），`bench_bd.py deploy` 只是调它。
+
+### 一次性脚本已删除
+
+`joint_test / restore_timing / nsys_block / cublas_test / experts_test / graph_test`
+这些是排查期的临时脚本，结论已经写进 `docs/BD-STAGE4.md`，代码不再保留
+（避免下次误以为还要重跑）。
+
+### 阶段 4 的关键结论（详见 `docs/BD-STAGE4.md`）
+
+| 假设 | 实测 | 结论 |
+| --- | --- | --- |
+| 块大小能提速 | 32→8 快 1.81× | ✅ 采纳，默认 block=8 |
+| 阈值能提速 | 0.95→0.80 快 1.65× | ✅ 采纳 |
+| 状态回滚是瓶颈 | restore 只 19.8ms/步 | ❌ 不是 |
+| MoE 专家收集是瓶颈 | 8→4 只快 15% | ❌ 不是 |
+| CUDA Graph 没生效 | 关掉反而快 0.7% | ❌ 不是 |
+| **MMQ kernel 不够快** | **cuBLAS 完全一样（186ms）** | ❌ **不是** |
+| 小模型推测解码 | 38.0 → 16.6 tok/s | ❌ 反而慢 |
+| S2D2 / 联合提交 | 快 2.2× 但输出退化 | ❌ 质量不可接受 |
+
+**所有「换实现」的路都试过了，剩下的差距是 kernel 依赖链的延迟，不是某个 kernel 慢。**
