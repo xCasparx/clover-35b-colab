@@ -1,17 +1,23 @@
-import subprocess, re
+import subprocess, re, os
 B = "/content/cs2/build/bin"
 
 
-def sh(c, t=600):
+def sh(c, t=900):
     r = subprocess.run(c, shell=True, capture_output=True, text=True, timeout=t)
     return r.returncode, (r.stdout + r.stderr)
 
 
-sh("rm -rf /tmp/rd && mkdir -p /tmp/rd && curl -sL "
-   "https://codeload.github.com/xCasparx/clover-35b-colab/tar.gz/refs/heads/main | tar xz -C /tmp/rd")
+if not os.path.exists("/tmp/lcpp/ggml/include/ggml.h"):
+    sh("curl -sL --max-time 400 -o /tmp/lc.tgz https://codeload.github.com/ggml-org/llama.cpp/"
+       "tar.gz/4838ffb0c8ade92f34d9157deea38d92758ab824")
+    sh("rm -rf /tmp/lcpp && mkdir -p /tmp/lcpp && tar xzf /tmp/lc.tgz -C /tmp/lcpp --strip-components=1")
+print("headers:", os.path.exists("/tmp/lcpp/ggml/include/ggml.h"), flush=True)
+
+sh("rm -rf /tmp/rd && mkdir -p /tmp/rd && curl -sL https://codeload.github.com/xCasparx/"
+   "clover-35b-colab/tar.gz/refs/heads/main | tar xz -C /tmp/rd")
 rc, out = sh(f"g++ -O2 -std=c++17 /tmp/rd/clover-35b-colab-main/app/bd.cpp "
-   f"-I/tmp/src/ggml/include -I/tmp/src/include -L{B} -lllama -lggml -lggml-base -lggml-cpu "
-   f"-Wl,-rpath,{B} -o /content/bd2")
+             f"-I/tmp/lcpp/ggml/include -I/tmp/lcpp/include -L{B} -lllama -lggml -lggml-base "
+             f"-lggml-cpu -Wl,-rpath,{B} -o /content/bd2")
 print("build rc=", rc, "" if rc == 0 else out[-400:], flush=True)
 
 LD = f"{B}:/usr/local/cuda-13.0/compat"
@@ -26,8 +32,8 @@ for j in ("0.50", "0.30", "0.15"):
         st = int(m.group(3)); nb = int(m.group(2))
         print(f"joint={j}  {m.group(5):>6s} tok/s  {st:>4d} steps  {st/max(nb,1):>4.1f} st/blk  "
               f"{len(t):>5d} chars", flush=True)
-        print("   HEAD:", t[:110].replace("\n", " "), flush=True)
-        print("   TAIL:", t[-110:].replace("\n", " "), flush=True)
+        print("   HEAD:", t[:100].replace("\n", " "), flush=True)
+        print("   TAIL:", t[-100:].replace("\n", " "), flush=True)
     else:
         print(f"joint={j} FAILED {r.stderr[-150:]}", flush=True)
 print("JOINT_DONE")
