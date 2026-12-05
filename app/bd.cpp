@@ -18,6 +18,9 @@
 //   clover-bd -m ... --serve      常驻，从 stdin 读 prompt，往 stdout 写一行 JSON
 #include "llama.h"
 
+static double g_rest_ms = 0.0;   // TIMING
+static long   g_rest_n  = 0;
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -144,7 +147,10 @@ static bool restore(Engine & E) {
     if (E.snap.empty()) return false;
     const uint32_t flags = LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY |
                            (E.ondevice ? LLAMA_STATE_SEQ_FLAGS_ON_DEVICE : 0);
-    return llama_state_seq_set_data_ext(E.ctx, E.snap.data(), E.snap.size(), 0, flags) > 0;
+    double _t = now_ms();
+    size_t _r = llama_state_seq_set_data_ext(E.ctx, E.snap.data(), E.snap.size(), 0, flags);
+    g_rest_ms += now_ms() - _t; ++g_rest_n;   // TIMING
+    return _r > 0;
 }
 
 static bool generate(Engine & E, const std::string & prompt, int n_predict,
@@ -366,6 +372,9 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
         int n = llama_token_to_piece(E.vocab, t, piece, sizeof(piece), 0, true);
         if (n > 0) out_text.append(piece, n);
     }
+    if (g_rest_n > 0)
+        fprintf(stderr, "[bd] restore avg = %.1f ms  (n=%ld, total %.1fs)\n",
+                g_rest_ms / g_rest_n, g_rest_n, g_rest_ms / 1000.0);
     return true;
 }
 
