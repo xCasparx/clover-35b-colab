@@ -298,3 +298,60 @@ GDN 递推状态与 KV 的一致性被破坏——回滚的粒度对不上。
 /content/bd -m clover.gguf -ngl 99 -c 4096 \
   --snapshot --thresh 0.80 --block 8
 ```
+
+## S2D2 自推测解码：修好了速度，但质量崩
+
+### 先修了验证器
+
+原来验证器每块都 `llama_memory_clear + 全量重编前缀`（O(n)，比草稿还贵）。
+改成和步进循环相同的 `seq_rm + restore + 只编 block 个`（O(block)）：
+
+| config | 修前 | 修后 |
+| --- | ---: | ---: |
+| s2d2 K=6 block=8 | 0.71 tok/s（672 步） | **5.73 tok/s**（268 步） |
+| s2d2 K=4 block=16 | — | **10.57 tok/s**（139 步） |
+| s2d2 K=6 block=32 | — | **7.14 tok/s**（161 步） |
+
+速度问题解决了：**10.57 tok/s，是 baseline（4.78）的 2.2×**。
+
+### 但输出全部退化成重复
+
+| config | tok/s | chars | 开头 | 结尾 |
+| --- | ---: | ---: | --- | --- |
+| baseline blk8（24 步/块） | 4.78 | 2141 | `<think>Here's a thinking thinking sequence 1. **Deconstruct the prompt:**…` | `…Establish routine. Elias cleaning the lens.` |
+| s2d2 K=4 blk16 | 10.57 | 2687 | `<think>Here's a thinking thinking 1. **Analyze the a short:** * Topic: Topic Short L story…` | `aper keeper keeper keeper keeper keeper…` |
+| s2d2 K=6 blk32 | 7.14 | 1727 | `<think>Message, message, a a the a but a short story write about` | `was was was was was was…` |
+
+### 根因：验证器抓不到重复
+
+验证器用**同一个模型、同一份上下文**去校验草稿。当草稿已经写成 `was was was`，
+模型在位置 i 看到前面两个 `was`，预测的下一个就是 `was` —— **自洽的重复无法被自己识破**。
+
+而且步数封顶后未定稿的位置会用最后一步的 argmax 硬填，
+这些低质量 token 进入上下文，后续位置全部被污染。
+
+### 结论：这不是「换个解码策略」能解决的
+
+到目前为止试过的所有减步数手段，质量都崩：
+
+| 手段 | 速度 | 质量 |
+| --- | ---: | --- |
+| 砍步数上限（8/6/4） | 6.85 / 9.09 / 13.91 | 崩（`ㅁㅁㅁㅁ`、`a a a a`） |
+| 降阈值到 0.6/0.4 | 3.17 / 3.35 | 分叉、退化 |
+| S2D2（K=4/6） | 10.57 / 7.14 | 崩（重复） |
+| **block=8 + thresh 0.80（24 步/块）** | **4.78** | **正常** |
+
+**块扩散的质量依赖「迭代细化」本身。** 任何绕过迭代的机制都会塌。
+
+### 对「长文生成」的结论
+
+BD 现在的定位是错的。**长文应该用 AR**：
+
+| 引擎 | 长文速度 | 质量 |
+| --- | ---: | --- |
+| AR（llama-server） | **39 tok/s** | 正常 |
+| BD（block=8, 24 步/块） | 4.78 tok/s | 正常 |
+| BD（S2D2 等加速） | 10.57 tok/s | 崩 |
+
+**AR 比 BD 快 8 倍且质量正常。** BD 的「32 token 并行」被「24 步细化」抵消光了，
+这是算法层面的常数，不是工程能优化的。
