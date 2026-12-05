@@ -13,7 +13,7 @@ if not os.path.exists("/tmp/lcpp/ggml/include/ggml.h"):
     sh("rm -rf /tmp/lcpp && mkdir -p /tmp/lcpp && tar xzf /tmp/lc.tgz -C /tmp/lcpp --strip-components=1")
 sh("rm -rf /tmp/rd && mkdir -p /tmp/rd && curl -sL https://codeload.github.com/xCasparx/"
    "clover-35b-colab/tar.gz/refs/heads/main | tar xz -C /tmp/rd")
-rc, out = sh(f"g++ -O2 -std=c++17 /tmp/rd/clover-35b-colab-main/app/bd.cpp "
+rc, out = sh(f"g++ -O3 -march=native -std=c++17 /tmp/rd/clover-35b-colab-main/app/bd.cpp "
              f"-I/tmp/lcpp/ggml/include -I/tmp/lcpp/include -L{B} -lllama -lggml -lggml-base "
              f"-lggml-cpu -Wl,-rpath,{B} -o /content/bd7")
 print("build rc=", rc, "" if rc == 0 else out[-400:], flush=True)

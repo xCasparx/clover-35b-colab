@@ -648,3 +648,19 @@ for (int v = 0; v < n_vocab; ++v) { sum += exp(adj(v) - bv); }  // 再来一遍
 
 **先量再改。** 这 28% 藏在眼皮底下——因为我把「BD 慢」归因于算法结构，
 就再没去看 CPU 侧那一百来行代码。
+
+## 待验证：编译优化等级
+
+当前所有测量都用 `-O2` 编译。CPU logit 循环（2.4M 次比较/步）是 `-O3 -march=native`
+自动向量化的典型受益者，但**这一组没跑完**（Colab 单元在 12 分钟后卡住，未出结果）。
+
+已把 `bench/redeploy.py` 和 `bench/cpulogit_test.py` 改成 `-O3 -march=native`。
+下次上 GPU 时第一件事应该是验证：
+
+```bash
+python3 bench/bench_bd.py deploy   # 会用 -O3 编译
+# 看 [bd] breakdown 里的 cpu-logit 是否从 15.1ms 再降
+```
+
+不采用 `-ffast-math`：`expf` 的精度会变，虽然置信度只用于阈值比较，
+但没有实测支撑前不值得冒这个险。

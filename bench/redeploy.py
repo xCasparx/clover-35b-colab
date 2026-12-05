@@ -41,7 +41,7 @@ if not os.path.exists("/tmp/repo/app/bd.cpp"):
 print("    bd.cpp:", sh("wc -c /tmp/repo/app/bd.cpp 2>/dev/null")[1].strip(), flush=True)
 
 print("[4] build", flush=True)
-rc, out = sh(f"g++ -O2 -std=c++17 /tmp/repo/app/bd.cpp -I/tmp/src/ggml/include -I/tmp/src/include "
+rc, out = sh(f"g++ -O3 -march=native -std=c++17 /tmp/repo/app/bd.cpp -I/tmp/src/ggml/include -I/tmp/src/include "
              f"-L{B} -lllama -lggml -lggml-base -lggml-cpu -Wl,-rpath,{B} -o /content/bd", 600)
 print("    rc=", rc, "OK" if rc == 0 else out[-500:], flush=True)
 
