@@ -214,6 +214,7 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
     double t0 = now_ms();
 
     while ((int) out.size() < n_predict && (int) seq.size() + E.block <= E.n_ctx) {
+        const size_t block_start = seq.size();
         std::vector<llama_token> blk(E.block, MASK_ID);
         std::vector<char> pending(E.block, 1);
         int left = E.block, steps = 0;
@@ -366,11 +367,19 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
         // 注意：不能 llama_memory_clear 之后全量重编 —— 那是 O(n)，块越小越亏。
         if (use_snap) {
             const double _tr = now_ms();
-            std::vector<llama_token> none_tok;
-            std::vector<char>        none_log;
-            llama_memory_clear(E.mem, true);
-            if (decode_block(E, seq, none_tok, none_log, true) && snapshot(E)) {
+            // 只重编本块定稿的 n_new 个 token（O(block)），前缀 KV 原样保留。
+            // 早先版本用 accept（=E.block）当下标，eog 提前退出时会算错 -> 输出退化。
+            const size_t n_new = seq.size() - block_start;
+            std::vector<llama_token> prefix(seq.begin(), seq.begin() + block_start);
+            std::vector<llama_token> committed(seq.begin() + block_start, seq.end());
+            std::vector<char>        none_log(n_new, 0);
+            llama_memory_seq_rm(E.mem, 0, (llama_pos) block_start, -1);
+            if (n_new > 0 && restore(E) &&
+                decode_block(E, prefix, committed, none_log, false) && snapshot(E)) {
                 // ok
+            } else if (n_new == 0) {
+                // 没提交任何 token，状态本来就是干净的
+                if (!snapshot(E)) use_snap = false;
             } else {
                 use_snap = false;
                 fprintf(stderr, "[bd] snapshot refresh failed, falling back to replay\n");
