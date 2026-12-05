@@ -79,7 +79,7 @@ struct Engine {
 };
 
 static bool init(Engine & E, const std::string & path, int ngl, int n_ctx, int block,
-                 float thresh, int max_steps, bool replay) {
+                 int max_steps, bool replay) {
     llama_backend_init();
     auto mp = llama_model_default_params();
     mp.n_gpu_layers = ngl;
@@ -419,7 +419,6 @@ int main(int argc, char ** argv) {
         else if (a == "-ngl") ngl      = std::stoi(next());
         else if (a == "-c") n_ctx      = std::stoi(next());
         else if (a == "--block") block = std::stoi(next());
-        else if (a == "--thresh") thresh = std::stof(next());   // 已废弃，保留解析不报错
         else if (a == "--steps") max_steps = std::stoi(next());
         else if (a == "--joint") joint = std::stof(next());
         else if (a == "--experts") g_ovr_experts = std::stoi(next());
@@ -433,7 +432,7 @@ int main(int argc, char ** argv) {
     if (model_path.empty()) { fprintf(stderr, "need -m\n"); return 1; }
 
     Engine E;
-    if (!init(E, model_path, ngl, n_ctx, block, thresh, max_steps, replay)) {
+    if (!init(E, model_path, ngl, n_ctx, block, max_steps, replay)) {
         fprintf(stderr, "init failed\n");
         return 1;
     }
