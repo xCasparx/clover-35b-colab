@@ -64,6 +64,7 @@ struct Engine {
     int   n_vocab = 0;
     int   block = BLOCK;
     int   max_steps = BLOCK;
+    float joint   = 0.30f;   // SetCommit: 提交集合的联合置信度下限
     int   n_ctx = 4096;
     bool  replay = true;         // 默认整段重放：快照路径在本模型上不可靠（见 README）
     bool  ondevice = false;      // 状态快照留在显存（可能包含递推部分）
@@ -258,15 +259,22 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
                 conf[i] = sum > 0 ? (float) (1.0 / sum) : 0.f;
             }
 
-            int moved = 0, argmax_i = -1; float best_c = -1.f;
-            for (int i = 0; i < E.block; ++i) {
-                if (!pending[i]) continue;
-                if (conf[i] > best_c) { best_c = conf[i]; argmax_i = i; }
-                if (conf[i] > E.thresh) { blk[i] = pred[i]; pending[i] = 0; --left; ++moved; }
+            // SetCommit：不按单点阈值提交，而是按置信度降序，
+            // 取「累积联合置信度 >= joint」的最长前缀一起提交。
+            // 逐点看都可靠但联合矛盾的情况，会被联合乘积挡住。
+            std::vector<int> ord;
+            for (int i = 0; i < E.block; ++i) if (pending[i]) ord.push_back(i);
+            std::sort(ord.begin(), ord.end(), [&](int a, int b) { return conf[a] > conf[b]; });
+            int moved = 0; double cum = 1.0;
+            for (int idx : ord) {
+                double c = std::max(1e-6, (double) conf[idx]);
+                if (moved > 0 && cum * c < (double) E.joint) break;
+                cum *= c;
+                blk[idx] = pred[idx]; pending[idx] = 0; --left; ++moved;
             }
-            if (moved == 0 && argmax_i >= 0) {
-                blk[argmax_i] = pred[argmax_i];
-                pending[argmax_i] = 0; --left; moved = 1;
+            if (moved == 0 && !ord.empty()) {
+                int i0 = ord[0];
+                blk[i0] = pred[i0]; pending[i0] = 0; --left; moved = 1;
             }
             if (moved == 0) break;
         }
@@ -379,6 +387,7 @@ int main(int argc, char ** argv) {
         else if (a == "--block") block = std::stoi(next());
         else if (a == "--thresh") thresh = std::stof(next());
         else if (a == "--steps") max_steps = std::stoi(next());
+        else if (a == "--joint") joint = std::stof(next());
         else if (a == "--replay") replay = true;
         else if (a == "--snapshot") replay = false;
         else if (a == "--ondevice") ondevice = true;
@@ -396,6 +405,7 @@ int main(int argc, char ** argv) {
     E.ondevice = ondevice;
     E.s2d2 = s2d2;
     E.draft_steps = draft_steps > 0 ? draft_steps : 6;
+    E.joint = joint;
     fprintf(stderr, "[bd] ready (block=%d thresh=%.2f ctx=%d mode=%s%s%s)\n",
             block, thresh, n_ctx, replay ? "replay" : "snapshot",
             ondevice ? "/on-device" : "", s2d2 ? " +S2D2" : "");
