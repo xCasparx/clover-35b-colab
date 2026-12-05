@@ -687,3 +687,67 @@ T4 的时钟随温度/负载浮动，**所有绝对耗时只能在同一会话�
 实际它只是那一次会话的瞬时状态。
 
 **以后所有对比必须：同一会话内交替跑 A/B，而不是隔几小时各跑一次。**
+
+## 隐藏的 33%：每块定稿后的全量重编
+
+加了 `refresh` 计时后真相大白：
+
+```
+--- block=8 ---
+[bd] breakdown per step: fwd 62.2 | cpu-logit 13.1 | restore 38.4 | refresh 47.8 ms
+[bd]   refresh total 4.9s over 16 blocks (33% of gen)
+[bd] 128 tokens, 16 blocks, 108 steps, 14.8s, 8.65 tok/s
+
+--- block=32 ---
+[bd]   refresh total 1.3s over 4 blocks (7% of gen)
+```
+
+**block=8 时，33% 的生成时间花在「每块定稿后 clear + 全量重编整个序列」上。**
+它不在 `t_fwd` 里，所以之前做归因时完全没看见。
+
+块越小块数越多，这个 O(n) 的代价越高——这也是 block=8 的隐藏税。
+
+### 修复
+
+```cpp
+// 原来：clear + 重编整个 seq（O(n)）
+// 现在：只重编本块定稿的 n_new 个 token（O(block)）
+const size_t n_new = seq.size() - block_start;
+llama_memory_seq_rm(E.mem, 0, (llama_pos) block_start, -1);
+restore(E);
+decode_block(E, prefix, committed, none_log, false);
+snapshot(E);
+```
+
+> ⚠️ 早先一版用 `accept`（= `E.block`）当下标，eog 提前退出时会越界算错，
+> 输出退化成 `tttttt…`。这次用真实的 `seq.size() - block_start`。
+
+### 实测
+
+| | 修复前 | 修复后 |
+| --- | ---: | ---: |
+| refresh（block=8） | 4.9 s（33%） | **1.7 s（14%）** |
+| 128 token | 8.65 tok/s | **10.58 tok/s** |
+| **512 token** | 4.86 tok/s（旧代码） | **9.99 tok/s** |
+
+512 token 输出 2412 字，连贯故事（Elias / 漂流木 / 贝壳），不再卡在 `<think>`。
+
+### 当前分解（512 token）
+
+| 成分 | 每步 | 占比 |
+| --- | ---: | ---: |
+| GPU 前向 | 64.1 ms | 59% |
+| 状态回滚 | 18.6 ms | 17% |
+| refresh | 14.1 ms | 13% |
+| CPU logit | 13.9 ms | 13% |
+
+### 累计
+
+| 阶段 | tok/s | 相对 |
+| --- | ---: | ---: |
+| 原始 | 2.19 | 1.00× |
+| + snapshot / 崩溃修复 / 部分回滚 / joint / block8 | 6.70 | 3.06× |
+| + CPU logit 优化 | 8.65 | 3.95× |
+| **+ refresh 只重编本块** | **10.58** | **4.83×** |
+
+**两个「看不见的成本」（CPU logit 28%、refresh 33%）加起来接近一半的生成时间。**
