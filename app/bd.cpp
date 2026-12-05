@@ -206,7 +206,8 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
 
     std::vector<llama_token> seq = toks;
     std::vector<llama_token> out;
-    std::unordered_map<int, int> hist;
+    std::vector<int16_t> hist(E.n_vocab, 0);
+    std::vector<float>   adj_buf;   // 直索引，避免每词一次哈希查找
     int total_steps = 0, blocks = 0;
     bool use_snap = !E.replay && snapshot(E);
     double t_rest = 0, t_fwd = 0;   // TIMING
@@ -255,25 +256,24 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
                 if (!pending[i]) continue;
                 const float * lg = llama_get_logits_ith(E.ctx, logits_base + i);
                 if (!lg) continue;
-                auto adj = [&](int v) -> float {
-                    float x = lg[v];
-                    auto it = hist.find(v);
-                    if (it != hist.end() && it->second > 0) {
-                        x -= 0.9f;
-                        x = x > 0 ? x / 1.05f : x * 1.05f;
-                    }
-                    return x;
-                };
+                // 一次扫描把「惩罚后的 logits」写进缓冲并取最大值；
+                // 第二次只在缓冲上求和（无哈希查找、无函数调用）
+                if ((int) adj_buf.size() < E.n_vocab) adj_buf.resize(E.n_vocab);
                 int best = -1; float bv = -INFINITY;
                 for (int v = 0; v < E.n_vocab; ++v) {
                     if (v == MASK_ID) continue;
-                    float x = adj(v);
+                    float x = lg[v];
+                    if (hist[v] > 0) {
+                        x -= 0.9f;
+                        x = x > 0 ? x / 1.05f : x * 1.05f;
+                    }
+                    adj_buf[v] = x;
                     if (x > bv) { bv = x; best = v; }
                 }
                 double sum = 0.0;
                 for (int v = 0; v < E.n_vocab; ++v) {
                     if (v == MASK_ID) continue;
-                    sum += std::exp((double) adj(v) - (double) bv);
+                    sum += (double) expf(adj_buf[v] - bv);
                 }
                 pred[i] = best;
                 conf[i] = sum > 0 ? (float) (1.0 / sum) : 0.f;
@@ -331,9 +331,8 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
                 int best = -1; float bv = -INFINITY;
                 for (int v = 0; v < E.n_vocab; ++v) {
                     if (v == MASK_ID) continue;
-                    auto it = hist.find(v);
                     float x = lg[v];
-                    if (it != hist.end() && it->second > 0) {
+                    if (hist[v] > 0) {
                         x -= 0.9f;
                         x = x > 0 ? x / 1.05f : x * 1.05f;
                     }
@@ -352,7 +351,7 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
         for (int i = 0; i < accept && (int) out.size() < n_predict; ++i) {
             if (llama_vocab_is_eog(E.vocab, blk[i])) { eog = true; break; }
             out.push_back(blk[i]);
-            hist[blk[i]]++;
+            if (blk[i] < (int) hist.size()) hist[blk[i]]++;
             seq.push_back(blk[i]);
         }
         if (eog) break;

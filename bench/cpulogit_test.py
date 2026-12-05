@@ -15,15 +15,15 @@ sh("rm -rf /tmp/rd && mkdir -p /tmp/rd && curl -sL https://codeload.github.com/x
    "clover-35b-colab/tar.gz/refs/heads/main | tar xz -C /tmp/rd")
 rc, out = sh(f"g++ -O2 -std=c++17 /tmp/rd/clover-35b-colab-main/app/bd.cpp "
              f"-I/tmp/lcpp/ggml/include -I/tmp/lcpp/include -L{B} -lllama -lggml -lggml-base "
-             f"-lggml-cpu -Wl,-rpath,{B} -o /content/bd5")
+             f"-lggml-cpu -Wl,-rpath,{B} -o /content/bd6")
 print("build rc=", rc, "" if rc == 0 else out[-400:], flush=True)
 
 LD = f"{B}:/usr/local/cuda-13.0/compat"
 P = "Write a short story about a lighthouse keeper who finds a message in a bottle."
-r = subprocess.run(f"env LD_LIBRARY_PATH={LD} /content/bd5 -m /content/models/clover.gguf -ngl 99 "
+r = subprocess.run(f"env LD_LIBRARY_PATH={LD} /content/bd6 -m /content/models/clover.gguf -ngl 99 "
                    f"-c 4096 -p \"{P}\" -n 128 --snapshot --block 8 --joint 0.50",
                    shell=True, capture_output=True, text=True, timeout=2400)
 for line in r.stderr.splitlines():
     if "[bd]" in line:
         print("  ", line, flush=True)
-print("CPULOGIT_DONE")
+print("OPT_DONE")
