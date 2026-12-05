@@ -124,7 +124,7 @@ cd app && ./start.sh
 
 官方 `llama-diffusion-cli` 不认 `clover_moe`（`llm_arch_is_diffusion()` 白名单里没有），
 而且它每步重喂整段序列的做法与 Clover 的 GDN 递推状态冲突。
-所以 `colab/bd.cpp`（约 300 行 C++，直接调 libllama）重写了一遍：
+所以 `app/bd.cpp`（约 500 行 C++，直接调 libllama）重写了一遍：
 
 1. prompt 做一次 causal prefill
 2. 每块 32 个位置填 `mask_token_id=151669`，循环：
@@ -152,7 +152,7 @@ cd app && ./start.sh
 编译：
 
 ```bash
-g++ -O2 -std=c++17 bd.cpp \
+g++ -O3 -march=native -std=c++17 bd.cpp \
     -I/content/cs2/include -I/content/cs2/ggml/include \
     -L/content/cs2/build/bin -lllama -lggml -lggml-base \
     -Wl,-rpath,/content/cs2/build/bin -o /content/bd
@@ -245,26 +245,53 @@ app/
 
 ## 区块扩散（BD）现状
 
-自研驱动 `app/bd.cpp`，直连 llama.cpp API。**能用，但打不过 AR。**
+自研驱动 `app/bd.cpp`（约 500 行，直连 llama.cpp API）。**能用，长文也正常，但仍慢于 AR。**
 
 ```bash
 /content/bd -m clover.gguf -ngl 99 -c 4096 \
-  --snapshot --joint 0.50 --block 8
+  --snapshot --block 8 --joint 0.50
 ```
 
-| 指标 | 值 |
-| --- | --- |
-| 吞吐 | 6.3 tok/s（AR 是 39） |
-| 每块步数 | ~7（block=8） |
-| 每步耗时 | 186 ms |
-| 输出质量 | 与默认参数一致（连贯） |
+| 规模 | 吞吐 | 单次前向 | 每块前向次数 |
+| --- | ---: | ---: | ---: |
+| 128 token | **13.4 tok/s** | 65 ms | 8.4（7.4 步 + 1 refresh） |
+| 512 token | **12.2 tok/s** | 65 ms | 同上 |
+| AR（对照） | 39 tok/s | 26 ms | 1 |
 
-阶段 4 把 BD 从 2.19 提到 6.33 tok/s（**3.06×**），过程与全部负面结果见
-[`docs/BD-STAGE4.md`](docs/BD-STAGE4.md)。核心结论：
+512 token 输出 2412 字连贯故事（不再卡在 `<think>` 里）。
 
-- **块大小是最大杠杆**（32→8 快 1.81×），阈值次之（0.95→0.80 快 1.65×）
-- 状态回滚只占 19.8 ms/步，MoE 专家收集只占 15%，CUDA Graph 无收益
-- **MMQ 换成 cuBLAS 完全一样（186 ms）** → 瓶颈不是某个 kernel 慢
-- S2D2 / 小模型推测解码 / 联合提交：都能提速，但**质量全部退化**
+### 成本模型
 
-**BD 与 AR 的差距来自算法结构（每 token 要付 0.85 次块前向），不是工程优化能补的。**
+```
+每 token 成本 = (步数/块 + 1/块) × 单次前向
+             = (7.4 + 1) / 8 × 65 ms ≈ 68 ms/token
+```
+
+**「+1」是 refresh**：每块定稿后要用定稿 token 重跑一次块，保证状态一致。
+8 个 token 的块要付 8.4 次前向，这是 BD 的结构性开销。
+
+**理论上限 14.6 tok/s**，实测 12.2~13.4（差距是 CPU logit 处理与提交开销）。
+
+### 阶段 4 做了什么（2.19 → 13.4 tok/s，6.1×）
+
+| 改动 | 效果 |
+| --- | ---: |
+| 崩溃修复（快照刷新时机） | 1.73× |
+| 部分状态回滚（`PARTIAL_ONLY` + `seq_rm`） | +5% |
+| 提交规则改成联合置信度（`--joint`） | 1.65× |
+| 块大小 32→8 | 1.81× |
+| **CPU logit 路径优化**（哈希→直索引、exp 截断） | +28% |
+| **refresh 只重编本块**（O(block) 而非 O(n)） | +22% |
+| **快照放显存**（`ON_DEVICE`，62.8MB 不过 PCIe） | +20% |
+
+后三项都是**代码审查**挖出来的——它们不在任何计时里，藏了几小时。
+
+### 试过但无效的（别再试）
+
+块大小 1/2/4/8/16/32 · 步数 1~32 · 阈值 0.4~0.95 · 联合置信度 0.15~0.99 ·
+专家数 2/4/8 · KV q4/q8/f16 · FA on/off · MMQ/cuBLAS/force · CUDA Graph on/off ·
+S2D2 · Qwen3-0.6B 推测解码 · SetCommit 联合提交 · logit 数量
+
+**所有「换实现」的路都走过了，剩下的差距是「每 token 1.05 次前向」这个算法常数。**
+
+完整记录见 [`docs/BD-STAGE4.md`](docs/BD-STAGE4.md)。

@@ -94,3 +94,20 @@ python3 bench/bench_bd.py deploy   # 一键部署（二进位 + 模型 + 头文�
 | S2D2 / 联合提交 | 快 2.2× 但输出退化 | ❌ 质量不可接受 |
 
 **所有「换实现」的路都试过了，剩下的差距是 kernel 依赖链的延迟，不是某个 kernel 慢。**
+
+### 阶段 4 后续：又删了 6 个一次性脚本
+
+`bigblock / cpulogit_test / kv_test / logitk_test / refresh_test / scale_test`
+—— 结论已并入 `docs/BD-STAGE4.md`，代码不保留。它们各自证明的结论：
+
+| 脚本 | 结论 |
+| --- | --- |
+| `bigblock` | 大块少步（blk16/32，2~6 步）：11~17 tok/s，但输出全退化成重复 |
+| `cpulogit_test` | CPU logit：优化前 54.8 ms/步，优化后 11~13 ms |
+| `kv_test` | KV q8_0/f16、FA on/off 全在噪声内（178~198 ms） |
+| `logitk_test` | logits 8→1 只省 5 ms（0.7 ms/个），不是瓶颈 |
+| `refresh_test` | refresh 曾占 33%，改成只重编本块后降到 13% |
+| `scale_test` | 1~4 个 token 的前向恒为 288 ms（延迟绑定），8/16 才摊薄 |
+
+**保留的脚本只有 3 个**：`redeploy.py`（部署）、`bench_bd.py`（统一入口）、
+`spec_test.py`（小模型推测解码，结论是「更慢」但值得留作反例）。
