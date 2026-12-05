@@ -130,7 +130,9 @@ static bool decode_block(Engine & E, const std::vector<llama_token> & seq,
 }
 
 static bool snapshot(Engine & E) {
-    const uint32_t flags = E.ondevice ? LLAMA_STATE_SEQ_FLAGS_ON_DEVICE : LLAMA_STATE_SEQ_FLAGS_NONE;
+    // PARTIAL_ONLY: 只存递推(GDN)状态，不拷 KV —— KV 由 seq_rm 处理
+    const uint32_t flags = LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY |
+                           (E.ondevice ? LLAMA_STATE_SEQ_FLAGS_ON_DEVICE : 0);
     size_t need = llama_state_seq_get_size_ext(E.ctx, 0, flags);
     if (need == 0) return false;
     E.snap.resize(need);
@@ -139,7 +141,8 @@ static bool snapshot(Engine & E) {
 
 static bool restore(Engine & E) {
     if (E.snap.empty()) return false;
-    const uint32_t flags = E.ondevice ? LLAMA_STATE_SEQ_FLAGS_ON_DEVICE : LLAMA_STATE_SEQ_FLAGS_NONE;
+    const uint32_t flags = LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY |
+                           (E.ondevice ? LLAMA_STATE_SEQ_FLAGS_ON_DEVICE : 0);
     return llama_state_seq_set_data_ext(E.ctx, E.snap.data(), E.snap.size(), 0, flags) > 0;
 }
 
@@ -205,6 +208,8 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
             if (use_snap) {
                 with_prefix = false;
                 double _t = now_ms();
+                // 只丢掉块窗口的 KV（前缀保持不动），再恢复递推状态
+                llama_memory_seq_rm(E.mem, 0, (llama_pos) seq.size(), -1);
                 ok = restore(E);
                 t_rest += now_ms() - _t;   // TIMING
                 if (ok) {
