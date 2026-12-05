@@ -312,6 +312,21 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
             seq.push_back(blk[i]);
         }
         if (eog) break;
+
+        // 定稿后：清空 KV，把已提交的序列因果重编码一遍，并刷新快照。
+        // 不做这一步的话，下一块的 restore 会退回旧状态，位置跳变 ->
+        // "the tokens of sequence 0 in the input batch have inconsistent sequence positions"
+        if (use_snap) {
+            std::vector<llama_token> none_tok;
+            std::vector<char>        none_log;
+            llama_memory_clear(E.mem, true);
+            if (decode_block(E, seq, none_tok, none_log, true) && snapshot(E)) {
+                // ok
+            } else {
+                use_snap = false;
+                fprintf(stderr, "[bd] snapshot refresh failed, falling back to replay\n");
+            }
+        }
         ++blocks;
         if (accept <= 0) break;            // 防御：一个都没接受
     }
