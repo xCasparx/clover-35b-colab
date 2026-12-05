@@ -21,6 +21,7 @@
 static double g_rest_ms = 0.0;   // TIMING
 static int    g_ovr_experts = 0;   // 0 = 不覆盖
 static long   g_rest_n  = 0;
+static double g_logit_ms = 0.0;   // CPU 侧 logit 处理耗时
 
 #include <algorithm>
 #include <chrono>
@@ -248,6 +249,7 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
             const int logits_base = with_prefix ? (int) seq.size() : 0;
             ++steps; ++total_steps;
 
+            double _tl = now_ms();
             std::vector<float> conf(E.block, 0.f);
             for (int i = 0; i < E.block; ++i) {
                 if (!pending[i]) continue;
@@ -276,6 +278,7 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
                 pred[i] = best;
                 conf[i] = sum > 0 ? (float) (1.0 / sum) : 0.f;
             }
+            g_logit_ms += now_ms() - _tl;
 
             // SetCommit：不按单点阈值提交，而是按置信度降序，
             // 取「累积联合置信度 >= joint」的最长前缀一起提交。
@@ -373,6 +376,9 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
         if (accept <= 0) break;            // 防御：一个都没接受
     }
 
+    fprintf(stderr, "[bd] cpu-logit avg = %.1f ms/step (%.1fs total, %.0f%% of gen)\n",
+            g_logit_ms / std::max(1L, (long) total_steps), g_logit_ms / 1000.0,
+            100.0 * g_logit_ms / std::max(1.0, now_ms() - t0));
     secs     = (now_ms() - t0) / 1000.0;
     n_tokens = (int) out.size();
     n_steps  = total_steps;
