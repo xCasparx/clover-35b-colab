@@ -210,6 +210,7 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
     std::vector<llama_token> pos_stub;   // 仅用于给 decode_block 提供基准位置   // 直索引，避免每词一次哈希查找
     int total_steps = 0, blocks = 0;
     bool use_snap = !E.replay && snapshot(E);
+    bool state_clean = use_snap;   // true = 当前状态正好是干净的前缀
     double t_rest = 0, t_fwd = 0;   // TIMING
 
     double t0 = now_ms();
@@ -227,7 +228,13 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
         while (left > 0 && steps < step_cap) {
             bool ok = false;
             bool with_prefix = true;
-            if (use_snap) {
+            if (use_snap && state_clean) {
+                // 上一块 refresh 之后状态已经是干净的前缀，直接解码，省一次回滚
+                with_prefix = false;
+                double _t = now_ms();
+                ok = decode_block(E, seq, blk, pending, false);
+                t_fwd += now_ms() - _t;
+            } else if (use_snap) {
                 with_prefix = false;
                 double _t = now_ms();
                 // 只丢掉块窗口的 KV（前缀保持不动），再恢复递推状态
@@ -252,6 +259,7 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
                 t_fwd += now_ms() - _t;   // TIMING
                 if (!ok) { fprintf(stderr, "[bd] decode failed\n"); return false; }
             }
+            state_clean = false;   // 块窗口已写进 KV
             const int logits_base = with_prefix ? (int) seq.size() : 0;
             ++steps; ++total_steps;
 
@@ -385,7 +393,7 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
             if (rm_ok && restore(E) &&
                 (n_new == 0 || decode_block(E, pos_stub, committed, none_log, false)) &&
                 snapshot(E)) {
-                // ok
+                state_clean = true;
             } else {
                 use_snap = false;
                 fprintf(stderr, "[bd] snapshot refresh failed (rm=%d), falling back to replay\n",
@@ -419,6 +427,7 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
         if (n > 0) out_text.append(piece, n);
     }
     if (g_rest_n > 0)
+        fprintf(stderr, "[bd] snapshot size = %.1f MB\n", E.snap.size() / 1048576.0);
         fprintf(stderr, "[bd] restore avg = %.1f ms  (n=%ld, total %.1fs)\n",
                 g_rest_ms / g_rest_n, g_rest_n, g_rest_ms / 1000.0);
     return true;
