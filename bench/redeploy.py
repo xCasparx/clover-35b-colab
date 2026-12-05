@@ -41,7 +41,9 @@ if not os.path.exists("/tmp/repo/app/bd.cpp"):
 print("    bd.cpp:", sh("wc -c /tmp/repo/app/bd.cpp 2>/dev/null")[1].strip(), flush=True)
 
 print("[4] build", flush=True)
-rc, out = sh(f"g++ -O3 -march=native -std=c++17 /tmp/repo/app/bd.cpp -I/tmp/src/ggml/include -I/tmp/src/include "
+# 编译选项：BD_FAST=1 时加 -ffast-math（cpu-logit 13.2 -> 7.3ms，端到端 +1.6%，质量待验证）
+CFLAGS = os.environ.get("BD_CFLAGS", "-O3 -march=native")
+rc, out = sh(f"g++ {CFLAGS} -std=c++17 /tmp/repo/app/bd.cpp -I/tmp/src/ggml/include -I/tmp/src/include "
              f"-L{B} -lllama -lggml -lggml-base -lggml-cpu -Wl,-rpath,{B} -o /content/bd", 600)
 print("    rc=", rc, "OK" if rc == 0 else out[-500:], flush=True)
 
