@@ -270,10 +270,15 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
                     adj_buf[v] = x;
                     if (x > bv) { bv = x; best = v; }
                 }
+                // exp(x-max) < 2e-9 的项对 float 求和毫无影响，直接跳过。
+                // 实测只有几十~几百项需要真正算 exp，其余一次比较就够。
+                const float cut = bv - 20.0f;
                 double sum = 0.0;
                 for (int v = 0; v < E.n_vocab; ++v) {
                     if (v == MASK_ID) continue;
-                    sum += (double) expf(adj_buf[v] - bv);
+                    const float d = adj_buf[v];
+                    if (d < cut) continue;
+                    sum += (double) expf(d - bv);
                 }
                 pred[i] = best;
                 conf[i] = sum > 0 ? (float) (1.0 / sum) : 0.f;
