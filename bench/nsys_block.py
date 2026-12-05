@@ -8,7 +8,7 @@ print("nsys:", subprocess.run("which nsys", shell=True, capture_output=True, tex
 
 for tag, n, blk in (("ar", 1, 8), ("blk8", 16, 8)):
     cmd = (f"nsys profile -o /content/{tag} --force-overwrite true --trace cuda,nvtx "
-           f"LD_LIBRARY_PATH={LD} /content/bd4 -m /content/models/clover.gguf -ngl 99 -c 4096 "
+           f"env LD_LIBRARY_PATH={LD} /content/bd4 -m /content/models/clover.gguf -ngl 99 -c 4096 "
            f"-p \"{P}\" -n {n} --snapshot --block {blk} --joint 0.50")
     r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=2400)
     print(f"[{tag}] rc={r.returncode}", flush=True)
