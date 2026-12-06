@@ -109,7 +109,8 @@ static bool init(Engine & E, const std::string & path, int ngl, int n_ctx, int b
     cp.n_batch  = n_ctx;
     cp.n_ubatch = std::max(block, 256);
     cp.no_perf  = true;
-    cp.n_rs_seq = 1;   // 只用 seq 0；曾经误写成 block+1，block=64 时白占 4GB
+    // n_rs_seq 必须覆盖块内并发位置；设成 1 会让 state save/restore 失败并降级到 replay（实测 13 -> 2.6 tok/s）
+    cp.n_rs_seq = (uint32_t) (block + 1);
     E.ctx = llama_init_from_model(E.model, cp);
     if (!E.ctx) return false;
 
