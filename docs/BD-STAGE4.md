@@ -1257,3 +1257,46 @@ block=2 下每块 = 2 次去噪 + 1 次 refresh = 3 次前向 / 2 token（1.5 �
 **任何基于置信度的保护都拦不住它** —— 这和 S2D2 验证器失效是同一个原因。
 
 **结论：「一步定稿」（25 tok/s）这条路彻底关闭，质量无法用置信度手段补救。**
+
+### 全文分段检查（用户提醒：HEAD/TAIL 会漏掉中段崩溃）
+
+把输出切成 5 段，逐段算 4-gram 多样性：
+
+```
+### 编程 21.90 tok/s | 2100 chars / 280 words
+  [1/5] 1.000 | <think>We user wants a Python function merge_intervals...
+  [2/5] 1.000 | algorithm: sort by start, then iterate merging if current start <= previous end...
+  [3/5] 0.981 | adjacent. Args: intervals (list of lists/tuples)...
+  [4/5] 1.000 | [4, 5], [1, 5] >>> merge_intervals([]) [] ``` # Handle empty input...
+  [5/5] 1.000 | merged[-1][1] = max(last_end, current_end) else: merged.append(...) return merged
+  结构: def=True return=True indent=True
+
+### 故事 18.54 tok/s | 3756 chars / 587 words
+  [1/5]~[5/5] 全部 1.000
+```
+
+**中段没有崩溃。** 代码部分完整可用：docstring、示例、排序 + 合并逻辑、
+`if __name__ == "__main__":` 全都在。
+
+### 一个有用的观察：编程比写故事快
+
+| 任务 | tok/s |
+| --- | ---: |
+| 编程（merge_intervals） | 21.90 |
+| 编程（FizzBuzz） | 20.00 |
+| 故事（900 token） | 18.54 |
+| 故事（1536 token） | 18.94 |
+
+代码的 token 更可预测 → 每步能定稿的比例更高 → 步数更少 → 更快。
+
+### 质量结论
+
+| 能力 | 状态 |
+| --- | --- |
+| 短文本（512 token） | ✅ 连贯，多样性 1.000 |
+| 长文本（1536 token） | ✅ 6144 字，多样性 1.000 |
+| 编程（Python） | ✅ 结构完整，可运行级代码 |
+| 中段崩溃 | ❌ 未发现（5 段全查） |
+
+**之前的优化没有牺牲质量。** block=2 + ondevice + refresh O(block) 这套组合
+在速度提升 8.9× 的同时，长文本与编程能力都保持正常。
