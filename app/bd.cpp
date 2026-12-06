@@ -23,7 +23,10 @@ static int    g_ovr_experts = 0;   // 0 = 不覆盖
 static long   g_rest_n  = 0;
 static double g_logit_ms = 0.0;
 static double g_refresh_ms = 0.0;
-static int    g_logit_k = 0;   // >0 时只给前 K 个 pending 位置算 logits（测量用）
+static int    g_logit_k = 0;
+static std::vector<int> g_blk_steps;   // 每块实际用了多少步
+static int    g_blk_capped = 0;        // 有多少块用满上限且仍有未定稿位置
+static int    g_adaptive = 0;          // >0: 难块允许额外步数   // >0 时只给前 K 个 pending 位置算 logits（测量用）
 
 #include <algorithm>
 #include <chrono>
@@ -226,7 +229,9 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
         const int step_cap = E.s2d2 ? E.draft_steps : E.max_steps;
 
         // ── 1) drafter：块并行去噪（S2D2 下故意跑得激进、步数封顶）
-        while (left > 0 && steps < step_cap) {
+        const int cap_soft = step_cap;
+        const int cap_hard = g_adaptive > 0 ? step_cap * g_adaptive : step_cap;
+        while (left > 0 && steps < (steps < cap_soft ? cap_soft : cap_hard)) {
             bool ok = false;
             bool with_prefix = true;
             // 测量用：只给前 g_logit_k 个 pending 位置算 logits（g_logit_k=0 表示全部）
@@ -328,6 +333,8 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
             if (moved == 0) break;
         }
 
+        g_blk_steps.push_back(steps);
+        if (left > 0) ++g_blk_capped;
         // 步数封顶后仍未定稿的位置，用最后一步的 argmax 填上（交给 verifier 裁决）
         for (int i = 0; i < E.block; ++i) {
             if (pending[i] && pred[i] != MASK_ID) blk[i] = pred[i];
@@ -422,6 +429,14 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
                 t_fwd / nst, g_logit_ms / nst, t_rest / nst, g_refresh_ms / nst);
         fprintf(stderr, "[bd]   refresh total %.1fs over %d blocks (%.0f%% of gen)\n",
                 g_refresh_ms / 1000.0, blocks, 100.0 * g_refresh_ms / gen);
+        if (!g_blk_steps.empty()) {
+            std::vector<int> v = g_blk_steps;
+            std::sort(v.begin(), v.end());
+            const int n = (int) v.size();
+            fprintf(stderr, "[bd] steps/block: min %d p50 %d p90 %d max %d | capped %d/%d (%.0f%%)\n",
+                    v.front(), v[n/2], v[(int)(n*0.9)], v.back(), g_blk_capped, n,
+                    100.0 * g_blk_capped / n);
+        }
         fprintf(stderr, "[bd]   (cpu-logit %.0f%% of gen, restore %.0f%%)\n",
                 100.0 * g_logit_ms / gen, 100.0 * t_rest / gen);
     }
@@ -463,6 +478,7 @@ int main(int argc, char ** argv) {
         else if (a == "--joint") joint = std::stof(next());
         else if (a == "--experts") g_ovr_experts = std::stoi(next());
         else if (a == "--logit-k") g_logit_k = std::stoi(next());
+        else if (a == "--adaptive") g_adaptive = std::stoi(next());
         else if (a == "--replay") replay = true;
         else if (a == "--snapshot") replay = false;
         else if (a == "--ondevice") ondevice = true;
