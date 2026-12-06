@@ -1210,3 +1210,50 @@ block=2 下每块 = 2 次去噪 + 1 次 refresh = 3 次前向 / 2 token（1.5 �
 
 **block=2 的最优配置：`--joint 0.50`（保守）或 `0.10`（+4%），19.6~20.4 tok/s。**
 24.6 tok/s 那条路质量不可用。
+
+## 长文本与编程能力（用户提醒后补测）
+
+### 长文本：1536 token，通过
+
+```
+=== 长故事 n=1536 ===
+  18.94 tok/s | 6144 chars | 4-gram 多样性 1.000
+  TAIL: takes over. Elias takes a fresh scroll, dips pen in ink. *To whoever finds this:
+        The light still turns. Rec...
+```
+
+**1536 token 输出 6144 字，多样性 1.000，无退化。**
+吞吐从 512 token 的 19.6 降到 18.94（−3%），属正常范围（KV 变长）。
+
+**结论：之前的优化（ondevice / refresh O(block) / block=2 / CPU logit）没有破坏长文本能力。**
+
+### 编程：测试脚本有 bug，结果无效
+
+第一次跑出空输出，原因是 **prompt 里的反引号被 shell 当成命令替换**：
+
+```
+-p "Write a Python function `merge_intervals(intervals)` ..."
+```
+
+反引号里的内容被 shell 执行，prompt 被截断。
+
+已改为用参数列表（`subprocess.run([...])`，不经 shell）传参。
+**这条要重跑。**
+
+> 教训：**测试脚本本身的 bug 会被误读成模型能力问题。**
+> 看到「输出为空」时，先怀疑引号，再怀疑模型。
+
+### 单点置信度保护（--floor）：无效
+
+| floor | tok/s | 多样性 | 输出 |
+| ---: | ---: | ---: | --- |
+| 0（无保护） | 25.15 | 0.448 | `handwriting handwriting…` |
+| 0.30 | 25.21 | 0.448 | 逐字相同 |
+| 0.45 | 24.80 | 0.448 | 逐字相同 |
+
+**floor 到 0.45 都没有任何效果** —— 说明模型对重复 token 的置信度 **高于 0.45**。
+
+**根因**：重复是自我强化的。一旦 `handwriting` 进入上下文，下一个 `handwriting` 就是高置信度预测。
+**任何基于置信度的保护都拦不住它** —— 这和 S2D2 验证器失效是同一个原因。
+
+**结论：「一步定稿」（25 tok/s）这条路彻底关闭，质量无法用置信度手段补救。**
