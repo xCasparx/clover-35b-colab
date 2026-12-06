@@ -18,16 +18,6 @@
 //   clover-bd -m ... --serve      常驻，从 stdin 读 prompt，往 stdout 写一行 JSON
 #include "llama.h"
 
-static double g_rest_ms = 0.0;   // TIMING
-static int    g_ovr_experts = 0;   // 0 = 不覆盖
-static long   g_rest_n  = 0;
-static double g_logit_ms = 0.0;
-static double g_refresh_ms = 0.0;
-static int    g_logit_k = 0;
-static std::vector<int> g_blk_steps;   // 每块实际用了多少步
-static int    g_blk_capped = 0;        // 有多少块用满上限且仍有未定稿位置
-static int    g_adaptive = 0;          // >0: 难块允许额外步数   // >0 时只给前 K 个 pending 位置算 logits（测量用）
-
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -37,6 +27,17 @@ static int    g_adaptive = 0;          // >0: 难块允许额外步数   // >0 �
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+// ── 全局开关与计时（必须放在 include 之后：用到 std::vector）
+static double g_rest_ms    = 0.0;   // 状态回滚累计
+static double g_logit_ms   = 0.0;   // CPU 侧 logit 处理累计
+static double g_refresh_ms = 0.0;   // 每块定稿后的重编 + 快照
+static long   g_rest_n     = 0;
+static int    g_ovr_experts = 0;    // --experts 覆盖专家数，0 = 不覆盖
+static int    g_logit_k    = 0;     // --logit-k 只给前 K 个 pending 位置算 logits（测量用）
+static int    g_adaptive   = 0;     // --adaptive N 难块允许 cap*N 步
+static std::vector<int> g_blk_steps;  // 每块实际用了多少步
+static int    g_blk_capped = 0;       // 用满上限且仍有未定稿位置的块数
 
 static const int   MASK_ID   = 151669;
 static const int   BLOCK     = 32;
