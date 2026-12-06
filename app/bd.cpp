@@ -36,7 +36,8 @@ static long   g_rest_n     = 0;
 static int    g_ovr_experts = 0;    // --experts 覆盖专家数，0 = 不覆盖
 static int    g_logit_k    = 0;     // --logit-k 只给前 K 个 pending 位置算 logits（测量用）
 static int    g_adaptive   = 0;     // --adaptive N 难块允许 cap*N 步
-static int    g_commit_at  = -1;    // 第几步强制「填满+提交」（-1 = cap-1）
+static int    g_commit_at  = -1;
+static float  g_floor_conf = 0.f;   // 单点置信度下限（SetCommit 的「风险感知」保护）
 static std::vector<int> g_blk_steps;  // 每块实际用了多少步
 static int    g_blk_capped = 0;       // 用满上限且仍有未定稿位置的块数
 
@@ -340,6 +341,9 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
             std::sort(ord.begin(), ord.end(), [&](int a, int b) { return conf[a] > conf[b]; });
             int moved = 0; double cum = 1.0;
             for (int idx : ord) {
+                // 单点保护：置信度太低的位置不提交，留到下一步细化。
+                // ord 按置信度降序，所以一旦低于下限就可以整体停止。
+                if (g_floor_conf > 0.f && conf[idx] < g_floor_conf) break;
                 double c = std::max(1e-6, (double) conf[idx]);
                 if (moved > 0 && cum * c < (double) E.joint) break;
                 cum *= c;
@@ -504,6 +508,7 @@ int main(int argc, char ** argv) {
         else if (a == "--logit-k") g_logit_k = std::stoi(next());
         else if (a == "--adaptive") g_adaptive = std::stoi(next());
         else if (a == "--commit-at") g_commit_at = std::stoi(next());
+        else if (a == "--floor") g_floor_conf = std::stof(next());
         else if (a == "--replay") replay = true;
         else if (a == "--snapshot") replay = false;
         else if (a == "--ondevice") ondevice = true;
