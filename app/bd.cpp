@@ -241,7 +241,8 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
             bool with_prefix = true;
             // ── 保守版跨块流水：最后一步用上一步的预测填满，解码一次同时完成
             //    「定稿」和「状态刷新」，省掉每块一次的 refresh 前向。
-            const int commit_at = g_commit_at > 0 ? g_commit_at : std::max(1, cap_hard_eff - 1);
+            // 默认关闭：只有显式 --commit-at N 才启用（对 block=2 会丢掉最后一步的 logits）
+            const int commit_at = g_commit_at > 0 ? g_commit_at : 999;
             if (steps + 1 >= commit_at && left > 0) {
                 int filled = 0;
                 for (int i = 0; i < E.block; ++i) {
