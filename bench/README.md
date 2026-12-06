@@ -3,7 +3,7 @@
 全部在 Colab T4 上跑过。**测速前必须预热**（第一发请求会慢 2~3 倍），
 **不要在隧道里测速**（localhost.run 会吃掉 60% 吞吐）。
 
-## 保留的脚本（只有 4 个）
+## 保留的脚本（5 个）
 
 | 脚本 | 做什么 |
 | --- | --- |
@@ -11,6 +11,9 @@
 | `bench_bd.py` | 统一入口：`grid`（扫 block/joint/experts）/ `spec`（小模型推测解码）/ `deploy` |
 | `blocksweep.py` | 扫块大小，输出 tok/s + ms/step + 步数分布 + capped 比例 |
 | `fulltext_test.py` | **全文分 5 段检查多样性**（HEAD/TAIL 会漏掉中段崩溃）+ 编程结构检查 |
+| `spec_test.py` | 小模型推测解码的对照（结论是「更慢」，留作反例） |
+
+`config/` `ab/` `build/` `profile/` 是阶段 1~3 的历史脚本，结论在 `docs/PERF.md`，保留备查。
 
 ## 已删除的一次性脚本
 
