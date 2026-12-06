@@ -41,7 +41,8 @@ static long   g_rest_n     = 0;
 static int    g_ovr_experts = 0;    // --experts 覆盖专家数，0 = 不覆盖
 static int    g_logit_k    = 0;     // --logit-k 只给前 K 个 pending 位置算 logits（测过：8→1 只省 5ms）
 // 以下三个是实验开关，实测无效（详见 docs/BD-STAGE4.md），保留以便复现：
-static int    g_adaptive   = 0;     // --adaptive N 难块允许 cap*N 步（block=8 时 0% 块撞上限，无效）
+static int    g_adaptive   = 0;
+static int    g_rep_guard  = 0;     // --rep-guard K 检测尾部周期重复，回滚重试
 static int    g_commit_at  = -1;
 static float  g_floor_conf = 0.f;   // --floor 单点置信度下限（测过：到 0.45 都拦不住重复）
 static std::vector<int> g_blk_steps;  // 每块实际用了多少步
@@ -179,6 +180,24 @@ static bool restore(Engine & E) {
     return _r > 0;
 }
 
+// 检测尾部是否有短周期重复：取最后 n 个 token，试周期 1..4，
+// 若某个周期连续重复 >= 3 次，返回该周期；否则返回 0。
+// 注意：不能用「置信度」判断重复 —— 重复是自我强化的，模型对它是高置信度的。
+static int tail_period(const std::vector<llama_token> & seq, int n, int max_period) {
+    const int len = (int) seq.size();
+    if (len < n || n < 4) return 0;
+    const int base = len - n;
+    for (int p = 1; p <= max_period; ++p) {
+        if (n < p * 3) continue;
+        bool ok = true;
+        for (int i = base + p * 3; i < len && ok; ++i) {
+            if (seq[i] != seq[i - p]) ok = false;
+        }
+        if (ok) return p;
+    }
+    return 0;
+}
+
 static bool generate(Engine & E, const std::string & prompt, int n_predict,
                      std::string & out_text, int & n_tokens, int & n_steps, double & secs,
                      int & n_blocks) {
@@ -229,14 +248,17 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
 
     double t0 = now_ms();
 
+    int cap_boost = 1;      // 重试时加倍步数
+    bool retried  = false;  // 本块是否已经重试过
     while ((int) out.size() < n_predict && (int) seq.size() + E.block <= E.n_ctx) {
         const size_t block_start = seq.size();
+        const size_t out_before  = out.size();
         std::vector<llama_token> blk(E.block, MASK_ID);
         std::vector<char> pending(E.block, 1);
         int left = E.block, steps = 0;
         std::vector<llama_token> pred(E.block, MASK_ID);
 
-        const int step_cap = E.s2d2 ? E.draft_steps : E.max_steps;
+        const int step_cap = (E.s2d2 ? E.draft_steps : E.max_steps) * cap_boost;
 
         // ── 1) drafter：块并行去噪（S2D2 下故意跑得激进、步数封顶）
         const int cap_soft = step_cap;
@@ -453,6 +475,37 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
             g_refresh_ms += now_ms() - _tr;
         }
         ++blocks;
+
+        // ── 重复守卫：尾部出现短周期重复就回滚这一块，加倍步数重做。
+        // 只重试一次；重试成功则复位。代价只在退化时发生。
+        if (g_rep_guard > 0 && !retried &&
+            tail_period(seq, g_rep_guard, 4) > 0) {
+            fprintf(stderr, "[bd] repetition detected at block %d, retrying with %dx steps\n",
+                    blocks, cap_boost * 2);
+            out.resize(out_before);
+            seq.resize(block_start);
+            llama_memory_seq_rm(E.mem, 0, (llama_pos) block_start, -1);
+            if (restore(E)) {
+                retried   = true;
+                cap_boost = 2;
+                --blocks;
+                continue;
+            }
+        }
+        retried   = false;
+        cap_boost = 1;
+
+        // 位置断言：KV 里的最大位置必须等于已提交 token 数 - 1。
+        // 这类不一致不会崩，只会让后续 decode 变慢/变乱（踩过一次：漏 snapshot -> 2.99 tok/s）。
+        {
+            const llama_pos pmax = llama_memory_seq_pos_max(E.mem, 0);
+            const llama_pos want = (llama_pos) seq.size() - 1;
+            if (pmax != want) {
+                fprintf(stderr, "[bd] WARN: pos_max=%d but expected %d "
+                        "(kv/state drift; output may degrade)\n", (int) pmax, (int) want);
+            }
+        }
+
         if (accept <= 0) break;            // 防御：一个都没接受
     }
 
@@ -513,6 +566,7 @@ int main(int argc, char ** argv) {
         else if (a == "--experts") g_ovr_experts = std::stoi(next());
         else if (a == "--logit-k") g_logit_k = std::stoi(next());
         else if (a == "--adaptive") g_adaptive = std::stoi(next());
+        else if (a == "--rep-guard") g_rep_guard = std::stoi(next());
         else if (a == "--commit-at") g_commit_at = std::stoi(next());
         else if (a == "--floor") g_floor_conf = std::stof(next());
         else if (a == "--replay") replay = true;
