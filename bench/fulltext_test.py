@@ -31,7 +31,7 @@ CODE = ("Write a complete Python function merge_intervals(intervals) that merges
 STORY = ("Write a short story about a lighthouse keeper who finds a message in a bottle.")
 
 for tag, prompt, n in (("编程", CODE, 700), ("故事", STORY, 900)):
-    args = ["/content/bdf", "-m", "/content/models/clover.gguf", "-ngl", "99", "-c", "4096",
+    args = ["/content/bds", "-m", "/content/models/clover.gguf", "-ngl", "99", "-c", "4096",
             "-p", prompt, "-n", str(n), "--snapshot", "--block", "2",
             "--joint", "0.50", "--commit-at", "99"]
     r = subprocess.run(args, capture_output=True, text=True, env=ENV, timeout=3600)
