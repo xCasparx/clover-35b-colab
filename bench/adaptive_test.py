@@ -19,7 +19,7 @@ P = "Write a short story about a lighthouse keeper who finds a message in a bott
 CFG = [
     ("blk8  base", "--block 8 --joint 0.50"),
     ("blk8  adapt2", "--block 8 --joint 0.50 --adaptive 2"),
-    ("blk16 base", "--block 16 --joint 0.50"),
+    ("blk16 adapt2", "--block 16 --joint 0.50 --adaptive 2"),
     ("blk64 base", "--block 64 --joint 0.50"),
 ]
 for lbl, args in CFG:
