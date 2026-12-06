@@ -36,6 +36,7 @@ static long   g_rest_n     = 0;
 static int    g_ovr_experts = 0;    // --experts 覆盖专家数，0 = 不覆盖
 static int    g_logit_k    = 0;     // --logit-k 只给前 K 个 pending 位置算 logits（测量用）
 static int    g_adaptive   = 0;     // --adaptive N 难块允许 cap*N 步
+static int    g_commit_at  = -1;    // 第几步强制「填满+提交」（-1 = cap-1）
 static std::vector<int> g_blk_steps;  // 每块实际用了多少步
 static int    g_blk_capped = 0;       // 用满上限且仍有未定稿位置的块数
 
@@ -233,9 +234,23 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
         // ── 1) drafter：块并行去噪（S2D2 下故意跑得激进、步数封顶）
         const int cap_soft = step_cap;
         const int cap_hard = g_adaptive > 0 ? step_cap * g_adaptive : step_cap;
+        const int cap_hard_eff = cap_hard;
+        bool filled_final = false;
         while (left > 0 && steps < (steps < cap_soft ? cap_soft : cap_hard)) {
             bool ok = false;
             bool with_prefix = true;
+            // ── 保守版跨块流水：最后一步用上一步的预测填满，解码一次同时完成
+            //    「定稿」和「状态刷新」，省掉每块一次的 refresh 前向。
+            const int commit_at = g_commit_at > 0 ? g_commit_at : std::max(1, cap_hard_eff - 1);
+            if (steps + 1 >= commit_at && left > 0) {
+                int filled = 0;
+                for (int i = 0; i < E.block; ++i) {
+                    if (pending[i] && pred[i] != MASK_ID) {
+                        blk[i] = pred[i]; pending[i] = 0; --left; ++filled;
+                    }
+                }
+                if (left == 0 && filled > 0) filled_final = true;
+            }
             // 测量用：只给前 g_logit_k 个 pending 位置算 logits（g_logit_k=0 表示全部）
             std::vector<char> want = pending;
             if (g_logit_k > 0) {
@@ -277,6 +292,7 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
                 if (!ok) { fprintf(stderr, "[bd] decode failed\n"); return false; }
             }
             state_clean = false;   // 块窗口已写进 KV
+            if (filled_final) { ++steps; ++total_steps; break; }   // 填满即定稿，无需 logits
             const int logits_base = with_prefix ? (int) seq.size() : 0;
             ++steps; ++total_steps;
 
@@ -397,7 +413,10 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
         // 不做这一步的话，下一块的 restore 会退回旧状态，位置跳变 ->
         // "the tokens of sequence 0 in the input batch have inconsistent sequence positions"
         // 注意：不能 llama_memory_clear 之后全量重编 —— 那是 O(n)，块越小越亏。
-        if (use_snap) {
+        if (use_snap && filled_final) {
+            // 最后一步解码用的就是定稿 token，KV/递推状态已经正确，不需要 refresh
+            state_clean = true;
+        } else if (use_snap) {
             const double _tr = now_ms();
             // 只重编本块定稿的 n_new 个 token（O(block)），前缀 KV 原样保留。
             // 早先版本用 accept（=E.block）当下标，eog 提前退出时会算错 -> 输出退化。
@@ -481,6 +500,7 @@ int main(int argc, char ** argv) {
         else if (a == "--experts") g_ovr_experts = std::stoi(next());
         else if (a == "--logit-k") g_logit_k = std::stoi(next());
         else if (a == "--adaptive") g_adaptive = std::stoi(next());
+        else if (a == "--commit-at") g_commit_at = std::stoi(next());
         else if (a == "--replay") replay = true;
         else if (a == "--snapshot") replay = false;
         else if (a == "--ondevice") ondevice = true;
