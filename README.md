@@ -30,8 +30,9 @@ llama-server -m clover.gguf -ngl 99 -c 8192 --jinja \
 | [`bin-t4-fp16`](https://github.com/xCasparx/clover-35b-colab/releases/tag/bin-t4-fp16) | Turing | fp16 GDN 补丁，块前向 1.82× |
 | [`bin-t4-graphs`](https://github.com/xCasparx/clover-35b-colab/releases/tag/bin-t4-graphs) | Turing，**推荐** | 再加 CUDA Graph，同形状重复 -34% |
 
-**为什么块扩散不行**：MoE 的批量摊薄上限由专家多样性决定（32 token 期望命中 68/256 个专家
-→ 摊薄 3.7×），而 BD 每块需要 K+1=9 次前向。**BD 是稠密模型的技术。**
+**块扩散的定位**：MoE 的批量摊薄受专家多样性限制（32 token 期望命中 68/256 个专家 → 摊薄 3.7×），
+所以**大块**的 BD 确实不划算（block=32 只有 5.8 tok/s）。但**小块**不同：block=2 时块内联合歧义小、
+一步即可定稿，反而跑到 19.6 tok/s（见下文「区块扩散现状」）。
 
 **为什么调参到此为止**：解码是**延迟绑定**——读取量减半只快 12%、GPU util 58%、
 算力占用 0.4%、graph launch 只占 3%。唯一有量级收益的方向是算子融合，要重写 ggml 的 CUDA 图。

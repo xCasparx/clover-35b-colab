@@ -10,8 +10,13 @@
 //   3. 定稿的块写进 cache，快照新状态，进入下一块
 //
 // 关键：混合 GDN 的递推状态没法按位置回滚，所以每步要回到「块之前」的干净状态。
-// 做法：PARTIAL_ONLY 快照（只存递推状态，不碰 KV）+ llama_memory_seq_rm
-// 丢掉块窗口的 KV。实测回滚 ~20ms/步，前向 ~105ms，CPU logit ~49ms。
+// 做法：PARTIAL_ONLY 快照（只存递推状态，不碰 KV）+ llama_memory_seq_rm 丢掉块窗口的 KV。
+// 快照留在显存（ON_DEVICE，62.8MB），回滚只要 1.2ms；过 PCIe 则是 18.9ms。
+//
+// 默认 block=2：块内联合歧义小，2 个 token 一步即可定稿，512 token 约 19.6 tok/s。
+// block=8 约 12.3、block=16 约 10.0、block=32 约 5.8（块越大，每 token 步数越高）。
+//
+// 实测分解（block=2，512 token）：前向 35ms/次、回滚 1.2ms、CPU logit 12ms/步。
 //
 // 两种模式：
 //   clover-bd -m ... -p "..."     单次生成
@@ -34,10 +39,11 @@ static double g_logit_ms   = 0.0;   // CPU 侧 logit 处理累计
 static double g_refresh_ms = 0.0;   // 每块定稿后的重编 + 快照
 static long   g_rest_n     = 0;
 static int    g_ovr_experts = 0;    // --experts 覆盖专家数，0 = 不覆盖
-static int    g_logit_k    = 0;     // --logit-k 只给前 K 个 pending 位置算 logits（测量用）
-static int    g_adaptive   = 0;     // --adaptive N 难块允许 cap*N 步
+static int    g_logit_k    = 0;     // --logit-k 只给前 K 个 pending 位置算 logits（测过：8→1 只省 5ms）
+// 以下三个是实验开关，实测无效（详见 docs/BD-STAGE4.md），保留以便复现：
+static int    g_adaptive   = 0;     // --adaptive N 难块允许 cap*N 步（block=8 时 0% 块撞上限，无效）
 static int    g_commit_at  = -1;
-static float  g_floor_conf = 0.f;   // 单点置信度下限（SetCommit 的「风险感知」保护）
+static float  g_floor_conf = 0.f;   // --floor 单点置信度下限（测过：到 0.45 都拦不住重复）
 static std::vector<int> g_blk_steps;  // 每块实际用了多少步
 static int    g_blk_capped = 0;       // 用满上限且仍有未定稿位置的块数
 
