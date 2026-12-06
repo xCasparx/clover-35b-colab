@@ -17,9 +17,9 @@ print("build rc=", rc, "" if rc == 0 else o[-300:], flush=True)
 LD = f"{B}:/usr/local/cuda-13.0/compat"
 P = "Write a short story about a lighthouse keeper who finds a message in a bottle."
 print(f"{'blk':>4s} {'tok/s':>7s} {'ms/step':>8s} {'steps':>6s} {'chars':>6s}")
-for blk in (8, 16, 32):
+for blk in (2, 3, 4, 6):
     r = subprocess.run(f"env LD_LIBRARY_PATH={LD} /content/bds -m /content/models/clover.gguf "
-                       f"-ngl 99 -c 4096 -p \"{P}\" -n 256 --snapshot --block {blk} --joint 0.50 "
+                       f"-ngl 99 -c 4096 -p \"{P}\" -n 192 --snapshot --block {blk} --joint 0.50 "
                        f"--commit-at 99", shell=True, capture_output=True, text=True, timeout=2400)
     m = re.search(r"\[bd\] (\d+) tokens, (\d+) blocks, (\d+) steps, ([\d.]+)s, ([\d.]+) tok/s", r.stderr)
     st = re.search(r"steps/block: ([^\n]+)", r.stderr)
