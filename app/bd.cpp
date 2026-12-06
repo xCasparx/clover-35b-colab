@@ -414,8 +414,10 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
         // "the tokens of sequence 0 in the input batch have inconsistent sequence positions"
         // 注意：不能 llama_memory_clear 之后全量重编 —— 那是 O(n)，块越小越亏。
         if (use_snap && filled_final) {
-            // 最后一步解码用的就是定稿 token，KV/递推状态已经正确，不需要 refresh
-            state_clean = true;
+            // 最后一步解码用的就是定稿 token，KV/递推状态已经正确 —— 只更新快照，不重编。
+            // 注意：快照必须刷新，否则下一步 restore 会退回上一块的状态（位置错乱）。
+            if (!snapshot(E)) use_snap = false;
+            else state_clean = true;
         } else if (use_snap) {
             const double _tr = now_ms();
             // 只重编本块定稿的 n_new 个 token（O(block)），前缀 KV 原样保留。
