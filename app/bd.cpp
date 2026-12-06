@@ -41,7 +41,7 @@ static std::vector<int> g_blk_steps;  // 每块实际用了多少步
 static int    g_blk_capped = 0;       // 用满上限且仍有未定稿位置的块数
 
 static const int   MASK_ID   = 151669;
-static const int   BLOCK     = 32;
+static const int   BLOCK     = 2;   // 2 token/块：联合歧义小，一步即可定稿（19 tok/s）
 static const float THRESHOLD = 0.95f;
 
 static double now_ms() {
