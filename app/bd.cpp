@@ -545,6 +545,12 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
                     v.front(), v[n/2], v[(int)(n*0.9)], v.back(), g_blk_capped, n,
                     100.0 * g_blk_capped / n);
         }
+        {
+            const llama_perf_context_data pd = llama_perf_context(E.ctx);
+            fprintf(stderr, "[bd]   graph: n_reused=%d / n_p_eval=%d (reuse %.0f%%)\n",
+                    pd.n_reused, pd.n_p_eval + pd.n_eval,
+                    pd.n_reused * 100.0 / std::max(1, pd.n_p_eval + pd.n_eval));
+        }
         fprintf(stderr, "[bd]   step: submit %.1f | gpu-wait %.1f ms\n",
                 g_submit_ms / nst, g_gpuwait_ms / nst);
         fprintf(stderr, "[bd]   refresh: submit %.1f | gpu-wait %.1f ms (per block)\n",
