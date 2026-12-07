@@ -22,6 +22,9 @@ PORT = 8889
 
 ENV = dict(os.environ)
 ENV["LD_LIBRARY_PATH"] = LIBPATH
+# CUDA Graph 在块扩散里反而更慢：out_ids/位置每步都变，图每步重捕获。
+# 实测禁用后 fwd 38.6 -> 29.5 ms。
+ENV.setdefault("GGML_CUDA_DISABLE_GRAPHS", "1")
 
 LOCK = threading.Lock()
 STATE = {"bd": None, "ar": False}   # bd: Popen
