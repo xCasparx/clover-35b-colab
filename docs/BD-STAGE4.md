@@ -1843,3 +1843,39 @@ static ggml_tensor * build_attn_inp_kq_mask(...) {
 - **已交付并验证**：19.06 → 24.9 tok/s（+31%），质量 405 词/多样性 1.0
 - **已定位但未修**：mask 宽度随 n_kv 变 → CUDA Graph 无法复用
 - **需要**：在 `4838ffb` 上改 `build_attn_inp_kq_mask`，重编 llama.cpp
+
+### A 方案验证结果：不可行（约束在 flash attention 内核里）
+
+```cpp
+// ggml/src/ggml-cuda/fattn.cu:149
+mask->ne[0] == K->ne[1] && mask->ne[1] >= Q->ne[1] && mask->ne[2] == 1 && ...
+```
+
+**flash attention 硬性要求「mask 宽度 == K 的长度」。**
+
+而 K 是 KV cache 的视图，长度 = `n_kv`（每步增长）。
+所以：
+
+| 方案 | 结果 |
+| --- | --- |
+| A：mask 固定 n_ctx | **不可行** —— K 的长度还是 n_kv，两者不等，内核走不了快路径 |
+| B：mask 按桶对齐 | **同样不可行** —— 桶对齐只改 mask，K 没跟着变 |
+
+**要让 mask 和 K 都固定宽度，就得让 K 也按 n_ctx 取视图** —— 那样 attention 会扫到
+KV cache 里**未初始化**的区间，配合 -inf mask 理论上结果正确，但：
+
+1. 计算量从 n_kv 变成 n_ctx（4096），2 个 query 时是 64× 的 attention 开销
+2. 未初始化内存里若有 NaN/Inf，`-inf mask × NaN = NaN`，直接污染输出
+
+**结论：CUDA Graph 复用被 llama.cpp 的「mask/K 宽度跟随 n_kv」这个设计挡住了。**
+不是调参能解决的，要改 attention 的输入布局。
+
+### 所以剩下的路只有一条
+
+**减少每次 decode 的 launch 次数（算子融合）**，而不是让 graph 复用。
+293 次 launch 里，如果能把 elementwise 链（norm/rope/silu/add/mul）融进相邻的 matmul，
+次数能降一截。但这是 ggml-cuda 的改动，工作量和风险都比前几轮大。
+
+**或者：接受 24.9 tok/s 是这个设计在 T4 上的实际水平。**
+从 2.19 到 24.9 是 11.4×，剩下的是「llama.cpp 的调度开销」，
+不在块扩散算法本身。
