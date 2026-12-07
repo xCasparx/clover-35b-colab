@@ -1703,3 +1703,36 @@ if (graph->is_enabled()) {
 本该一眼看出，我是写进文档后才发现的。
 
 **下次要先做这个自检，再相信任何拆分数字。**
+
+### 补充：context 大小无关
+
+```
+ctx=512   fwd 48.6 | submit 38.5 | 21.49 tok/s   （首次运行，含预热）
+ctx=4096  fwd 36.3 | submit 34.3 | 24.08 tok/s
+```
+
+`submit` 稳定在 34ms 左右，与 `-c` 无关 —— 说明开销在**每次调用的固定路径**上
+（293 次 launch），不是内存规模。
+
+### 图输入为什么每次变（`GGML_CUDA_GRAPH_DEBUG=1`）
+
+```
+graph_reserve: reserving a graph for ubatch with n_tokens = 1, n_seqs = 1, n_outputs = 1
+llama_graph_n_input_tensors: input tensor 'out_ids' [32, ne=(1,1,1,1)] is used by node 'node_4981'
+llama_graph_n_input_tensors: input tensor 'attn_inp_kq_mask' [F16, ne=(4096,1,1,1)] is used by node 'node_443'
+...
+```
+
+**两个关键图输入每步都在变：**
+
+| 输入 | 为什么变 |
+| --- | --- |
+| `out_ids` | BD 每步改 `pending`（已用 `--logits-all` 缓解） |
+| `attn_inp_kq_mask` | 每步位置不同，mask 内容不同 |
+
+`ggml_cuda_graph_update_required` 比对的是**指针**而非内容，所以内容变化本身
+不该导致重捕获 —— 但**图是每次 `llama_decode` 重建的（新 ggml_context → 新张量地址）**，
+指针必然变化。
+
+**结论：要启用 CUDA Graph，必须让图在多次调用之间复用（地址稳定）。
+这是 `llama_context` 层的改动，不是 ggml-cuda 的。**
