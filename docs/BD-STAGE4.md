@@ -1493,3 +1493,33 @@ CPU 侧还有 ~26ms/次的固定开销，来源是 **293 次 kernel launch + 141
 **要真正突破，需要减少每次 decode 的 API 调用数** —— 这是 ggml-cuda 层面的事：
 - 把 out_ids 之外还会变化的图输入也固定住
 - 或者让 CUDA Graph 能在「位置变化」时复用（llama.cpp 目前做不到）
+
+### 阶段 5 的另外三个失败尝试
+
+| 尝试 | 结果 | 说明 |
+| --- | --- | --- |
+| `-ub 8`（缩小 ubatch 预留） | fwd 29.6 / 24.35 tok/s | 与默认（28.8 / 24.93）无差异 |
+| `-ot token_embd.weight=CUDA0` | fwd 30.3 / 23.71 tok/s | 反而略慢；embedding 的 H2D 不是瓶颈 |
+| `n_ubatch = block` | **静默失败** | 跑完无任何 `[bd]` 输出 |
+
+### 阶段 5 最终成绩
+
+```
+[bd] breakdown per step: fwd 42.4 | cpu-logit 4.3 | restore 0.4 | refresh 22.2 ms
+[bd] 220 tokens, 110 blocks, 164 steps, 9.2s, 23.90 tok/s     (n=256)
+[bd] 128 tokens, 64 blocks, 92 steps, 5.3s, 24.93 tok/s       (n=128)
+```
+
+**n=128 的 24.93 tok/s 是本轮最好成绩**（起始 19.06，+31%）。
+
+### 已知的、还没解决的部分
+
+每次 decode 调用的 26ms CPU 开销，由 **293 次 kernel launch + 141 次 `cudaMemcpyAsync`** 构成
+（`cudaMemcpyAsync` 占 API 时间 99.9%，H2D 5836 次）。
+
+**这一层不是 bd.cpp 能改的**：它取决于 llama.cpp 的调度器是否为「位置每步变化」的场景
+保留图/缓冲复用。要继续突破需要改 llama.cpp 的 `graph_compute` / scheduler，
+或者等上游支持「位置变化时复用 CUDA Graph」。
+
+> 已经排除的方向（都实测过）：换 matmul 引擎（cuBLAS/MMQ 无差异）、
+> 移植 few-row 内核对 Turing、缩小 ubatch、embedding 上显存、n_ubatch 降到块大小。
