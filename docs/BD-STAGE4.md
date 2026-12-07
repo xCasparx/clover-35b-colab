@@ -1573,3 +1573,53 @@ sched_reserve: graph: nodes = 5039, splits = 82
 
 **真正的瓶颈不是 kernel、不是内存带宽、不是 CUDA Graph，而是调度器的 82 次后端分割。**
 这个数字（`splits = 82`）是整轮调查里最有价值的一个数。
+
+### 26ms 的进一步拆分：GPU 等待是 0，但还有 17.5ms 无归属
+
+在 `decode_block` 里加了「提交 / 等待」分离计时：
+
+```cpp
+t0 = now; llama_decode(...); t1 = now;
+llama_synchronize(ctx);      t2 = now;
+submit = t1-t0;  gpu_wait = t2-t1;
+```
+
+**结果（block=2，n=64，禁用 graph）：**
+
+```
+[bd] breakdown per step: fwd 30.1 | cpu-logit 4.2 | restore 0.3 | refresh 25.1 ms
+[bd]   submit 12.6 ms/step | gpu-wait 0.0 ms/step
+[bd] 64 tokens, 32 blocks, 48 steps, 2.6s, 24.54 tok/s
+```
+
+**`gpu-wait = 0.0 ms`** —— `llama_decode` 返回时 GPU 已经跑完（或根本没阻塞）。
+
+**所以 fwd 的 30.1ms 拆成：**
+
+| 项 | 耗时 |
+| --- | ---: |
+| `llama_decode` 的 CPU 提交 | 12.6 ms |
+| GPU 等待 | 0.0 ms |
+| **`decode_block` 内的其余部分** | **17.5 ms** |
+
+`decode_block` 里除了 `llama_decode` 只剩：填 batch（2 个 token 的字段赋值，微秒级）
+和 `llama_get_logits_ith`（每个位置一次 608KB 的 D2H）。
+
+**所以 17.5ms 几乎全在 logits 拷贝上。**
+
+### ⚠️ 一个未解决的矛盾（下次要查）
+
+早先的 `--logit-k` 实验显示：**8 个 logits 比 1 个只多 5ms**（即 0.7ms/个）。
+但这次测出 2 个 logits 对应 17.5ms（8.75ms/个）。
+
+**两者不可能同时成立。** 可能的原因：
+
+1. `llama_get_logits_ith` 的**首次调用**要等 `output_reorder` 完成（一次大同步），
+   后续调用才便宜 —— 那么 `logit-k` 实验里 8 个位置只付了 1 次同步，而这里 2 个位置
+   付了 2 次（每个位置一次）。
+2. 或者 17.5ms 里有别的东西（如 batch 上传）。
+
+**下次的验证**：把 `llama_get_logits_ith` 的调用单独计时，就能确定它到底是多少。
+
+**如果真是每个位置一次同步**，那么改成「一次读完整张 logits 张量」
+（`llama_get_logits()` + 自己按 stride 取行）可能省掉一半。
