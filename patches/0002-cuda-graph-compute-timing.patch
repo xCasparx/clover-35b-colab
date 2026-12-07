@@ -1,0 +1,53 @@
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ (graph_compute 入口)
+ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
+     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
+ 
+     ggml_cuda_set_device(cuda_ctx->device);
+ 
++    // ── 诊断：打印实际节点数 + 分段耗时（GGML_CUDA_DEBUG_TIMING=1 时生效）
++    // 背景：BD 每次 decode 的 CPU 开销约 26ms，而 GPU 只做 2.5ms。
++    // 需要知道这 26ms 是「节点太多」还是「单节点太慢」。
++    static const bool dbg_timing = getenv("GGML_CUDA_DEBUG_TIMING") != nullptr;
++    static int  dbg_calls = 0;
++    static double dbg_t_node = 0, dbg_t_graph = 0;
++    const auto dbg_now = [] { return (double) ggml_time_us() / 1000.0; };
++    const double dbg_t0 = dbg_timing ? dbg_now() : 0.0;
++
+     bool use_cuda_graph             = false;
+     bool cuda_graph_update_required = false;
+     const void * graph_key = nullptr;
+ 
++    if (dbg_timing && (dbg_calls % 50) == 0) {
++        GGML_LOG_INFO("[cuda-dbg] call %d: n_nodes=%d\n", dbg_calls, cgraph->n_nodes);
++    }
++    ++dbg_calls;
++
+ #ifdef USE_CUDA_GRAPH
+     graph_key = ggml_cuda_graph_get_key(cgraph);
+ 
+     ggml_cuda_graph_set_enabled(cuda_ctx, graph_key);
+@@
+     // ... 原有 CUDA graph 逻辑 ...
+ #endif
+ 
++    if (dbg_timing) dbg_t_graph += dbg_now() - dbg_t0;
++
+     ggml_cuda_set_device(cuda_ctx->device);
+ 
+     // 节点循环
+     for (int i = 0; i < cgraph->n_nodes; i++) {
+         ...
+     }
+ 
++    if (dbg_timing) {
++        dbg_t_node += dbg_now() - dbg_t0 - dbg_t_graph;
++        if ((dbg_calls % 50) == 0) {
++            GGML_LOG_INFO("[cuda-dbg] graph-check %.1f ms total | node-loop %.1f ms total\n",
++                          dbg_t_graph, dbg_t_node);
++        }
++    }
++
+     return GGML_STATUS_SUCCESS;
+ }
