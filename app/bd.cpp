@@ -42,7 +42,8 @@ static int    g_ovr_experts = 0;    // --experts 覆盖专家数，0 = 不覆盖
 static int    g_logit_k    = 0;     // --logit-k 只给前 K 个 pending 位置算 logits（测过：8→1 只省 5ms）
 // 以下三个是实验开关，实测无效（详见 docs/BD-STAGE4.md），保留以便复现：
 static int    g_adaptive   = 0;
-static int    g_rep_guard  = 0;     // --rep-guard K 检测尾部周期重复，回滚重试
+static int    g_rep_guard  = 0;
+static int    g_logits_all = 1;     // 1 = 始终给所有位置算 logits（out_ids 恒定 -> CUDA Graph 可复用）     // --rep-guard K 检测尾部周期重复，回滚重试
 static int    g_commit_at  = -1;
 static float  g_floor_conf = 0.f;   // --floor 单点置信度下限（测过：到 0.45 都拦不住重复）
 static std::vector<int> g_blk_steps;  // 每块实际用了多少步
@@ -155,7 +156,9 @@ static bool decode_block(Engine & E, const std::vector<llama_token> & seq,
         E.batch.pos[idx]       = (int) seq.size() + i;
         E.batch.n_seq_id[idx]  = 1;
         E.batch.seq_id[idx][0] = 0;
-        E.batch.logits[idx]    = want_logits[i] ? true : false;
+        // g_logits_all: 恒定请求所有位置的 logits —— out_ids 不再随 pending 变化，
+        // CUDA Graph 才能复用（否则每步重捕获 37k 节点的图，约 35ms）。
+        E.batch.logits[idx]    = (g_logits_all || want_logits[i]) ? true : false;
     }
     return llama_decode(E.ctx, E.batch) == 0;
 }
@@ -567,6 +570,7 @@ int main(int argc, char ** argv) {
         else if (a == "--logit-k") g_logit_k = std::stoi(next());
         else if (a == "--adaptive") g_adaptive = std::stoi(next());
         else if (a == "--rep-guard") g_rep_guard = std::stoi(next());
+        else if (a == "--logits-all") g_logits_all = std::stoi(next());
         else if (a == "--commit-at") g_commit_at = std::stoi(next());
         else if (a == "--floor") g_floor_conf = std::stof(next());
         else if (a == "--replay") replay = true;
