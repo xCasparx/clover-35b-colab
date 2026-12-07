@@ -1624,17 +1624,64 @@ submit = t1-t0;  gpu_wait = t2-t1;
 **如果真是每个位置一次同步**，那么改成「一次读完整张 logits 张量」
 （`llama_get_logits()` + 自己按 stride 取行）可能省掉一半。
 
-### 关于「submit / gpu-wait」拆分：两次都测错了，撤回
+### 最终定位：`llama_decode` 的 CPU 时间占 fwd 的 94%
 
-我在 `decode_block` 里加计时想分离「CPU 提交」与「GPU 执行」。**连错两次：**
+前两次拆分都测错了（计时加在 refresh 上；refresh 走的是 `decode_block`，
+它的 submit 混进了 step 的账）。**修好后的数据是自洽的：**
 
-**错误 1**：计时加到了 `refresh` 的 `llama_decode` 上（第 241 行），不是主步的
-（第 164 行）。所以第一次报的 `submit 12.6` 是 refresh 的数字。
+```
+[bd] breakdown per step: fwd 33.8 | cpu-logit 2.7 | restore 0.3 | refresh 26.0 ms
+[bd]   step:    submit 31.9 | gpu-wait 1.9 ms
+[bd]   refresh: submit 30.7 | gpu-wait 1.8 ms (per block)
+[bd] 64 tokens, 32 blocks, 43 steps, 2.7s, 23.69 tok/s
+```
 
-**错误 2**：改正后报出 `step: submit 52.8`，而 `fwd` 只有 `32.8` ——
-**submit 在 `decode_block` 内部，不可能大于它的总时间**，说明除数或累加还有问题。
+**`submit 31.9 ≤ fwd 33.8`** —— 各项之和终于对得上。
 
-**所以「submit 12.6 / gpu-wait 0.0」这个拆分结论撤回。**
+| fwd 的组成 | 耗时 | 占比 |
+| --- | ---: | ---: |
+| `llama_decode` 的 CPU 时间 | **31.9 ms** | **94%** |
+| 等 GPU 完成 | 1.9 ms | 6% |
+
+**GPU 不是瓶颈。`llama_decode` 这个函数本身是。**
+
+### 关键算式
+
+```
+31.9 ms ÷ 293 次 kernel launch = 109 μs / 次
+```
+
+**正常 `cudaLaunchKernel` 是 2~5μs。这里慢了 20~50 倍。**
+
+所以真正的问题不是「GPU 算得慢」，而是 **「每次调用的 293 次 launch 每次要 109μs」**。
+
+### 唯一能解决它的东西：CUDA Graph（但它没生效）
+
+CUDA Graph 会把 293 次 launch 压成 1 次。**问题是它从未激活**：
+
+```cpp
+// ggml-cuda.cu:3544
+if (graph->is_enabled()) {
+    const bool properties_changed = ggml_cuda_graph_update_required(cuda_ctx, cgraph);
+    if (!graph->warmup_complete) {
+        if (!properties_changed) { graph->warmup_complete = true; use_cuda_graph = true; }
+        // 我们每次 properties_changed == true -> 永远进不了这个分支
+    }
+}
+```
+
+`ggml_cuda_graph_update_required` 逐节点比对 `src[j]->data` 指针。
+**BD 每次 `llama_decode` 都重建图（新 ggml_context → 新张量地址）→ 属性永远变。**
+
+### 下次要改的（llama.cpp 层）
+
+让图在多次调用之间**复用**（张量地址稳定），CUDA Graph 才可能激活。
+这是 `llama_context::graph_compute` / `ggml_backend_sched` 层的事：
+
+1. 确认 `llama_context` 是否缓存了 graph（同 shape 复用）—— 若是，为何地址仍变
+2. 或者：给 BD 的调用模式加一条「固定 buffer」的路径
+
+**如果 CUDA Graph 能生效，293 次 launch 变 1 次，理论上能从 33.8ms 降到个位数。**
 
 ### 目前仍然成立的（多次独立测量一致）
 
