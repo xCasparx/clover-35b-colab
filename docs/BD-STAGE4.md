@@ -1785,56 +1785,61 @@ memcmp 就失败。
 
 两条都在 llama.cpp / ggml-cuda 层，不在 bd.cpp。
 
-## ⚠️ 更正：CUDA Graph **是**生效的，只是反复重捕获
+## 真正的根因：attn mask 的宽度 = n_kv，每步都变
 
-之前写「图从未激活」是错的。`-v` + `GGML_CUDA_GRAPH_DEBUG=1` 的输出证明它在工作：
+### 先说清楚我错在哪
 
-```
-CUDA Graph id 667 reused
-ggml_backend_cuda_graph_compute: CUDA graph warmup complete
-CUDA Graph id 669 reused
-ggml_backend_cuda_graph_compute: CUDA graph warmup complete
-```
+前面几轮我读的是**本机 `llamasrc/`**，而 Colab 上跑的是 redeploy 下载的
+**固定 commit `4838ffb`** —— **两个版本不同**。
 
-**8 个 token 里出现了 3 个不同的 graph id（667 → 669 → 671）。**
-每个新 id = 一次新的捕获。捕获成本 > 收益，所以「禁用 graph」反而快。
+- 本机版有 `can_reuse_attn_mask`
+- `4838ffb` 没有，它叫 `can_reuse_kq_mask`
 
-### 完整的因果链（这次是真的）
+所以之前基于 `can_reuse_attn_mask` 的分析（包括那个补丁）**全部作废**。
+
+### 对着 `4838ffb` 重新查，根因很清楚
 
 ```cpp
-// 1. key 是「第一个节点的地址」
-static const void * ggml_cuda_graph_get_key(ggml_cgraph * cgraph) {
-    return cgraph->nodes[0];
+// src/llama-graph.cpp:33
+static ggml_tensor * build_attn_inp_kq_mask(...) {
+    const auto n_kv = mctx->get_n_kv();        // ← 已用 KV 长度，每步增长
+    ggml_tensor * res = ggml_new_tensor_4d(ctx, type, n_kv, n_tokens/n_stream, 1, n_stream);
+    //                                                 ^^^^ mask 宽度 = n_kv
 }
-
-// 2. llama.cpp 重建图 -> nodes[0] 换地址 -> 新 key -> 新的 CUDA graph -> 重新捕获
-// 3. 重建的原因是 can_reuse 失败：
-bool llm_graph_input_attn_kv::can_reuse(...) {
-    res &= self_k_idxs->ne[0] == params.ubatch.n_tokens;
-    res &= can_reuse_attn_mask(self_attn_mask, mctx, params.ubatch, params.cparams);
-}
-
-// 4. 而 mask 的复用检查里，这一条每步都不成立：
-res &= attn_mask.n_kv == mctx->get_n_kv();   // n_kv 随生成增长
 ```
 
-**n_kv 每步增长 → mask 复用失败 → 图重建 → 新 key → 重新捕获 → 31.9ms。**
+**mask 的宽度就是「当前已用的 KV 长度」，每 decode 一步就变大。**
 
-### 修复：`patches/0003-graph-reuse-mask.py`
+于是：
 
-放开 `attn_mask.n_kv == mctx->get_n_kv()` 这一条（mask 按 n_ctx 分配，
-形状不随 n_kv 变，只有内容变 —— 内容变化不影响图拓扑）。
+| 后果 | 说明 |
+| --- | --- |
+| 图的形状每步都变 | mask 是图里的一个张量，宽度变了图就变了 |
+| CUDA Graph 无法跨步复用 | 形状不同 → 必须重新捕获 |
+| 每次捕获 + 293 次 launch | = 31.9ms/次 |
 
-配套 `bench/rebuild_llama.py`：应用补丁 + 增量重编 + 自动测速对比。
+`can_reuse_kq_mask` 里那句 `kq_mask->ne[0] == n_kv` 其实**永远成立**
+（因为就是按 n_kv 分配的），但形状本身在变 —— 复用仍然失败。
 
-**如果成功，293 次 launch 会压成 1 次，31.9ms 有望降到个位数。**
+### 这解释了之前的两个观测
 
-> 补丁已在本机验证：能正确应用、能干净还原（锚点匹配）。
+1. **「禁用 graph 反而快」**：捕获成本付了，复用没享受到
+2. **`n_reused=35/82`（43%）**：同一个 n_kv 值下能复用几次，
+   一旦 n_kv 变化就得重建
 
-### 这个更正的意义
+### 修复方案（有取舍）
 
-「禁用 graph 更快」这个观测是对的，但**原因**错了：不是「graph 没生效」，
-而是「graph 生效了但反复重捕获，成本超过收益」。
+| 方案 | 做法 | 代价 |
+| --- | --- | --- |
+| **A. mask 固定为 n_ctx** | `ggml_new_tensor_4d(..., n_ctx, ...)` | 形状恒定，图可永久复用；但 attention 要扫 4096 列（2 个 query 时开销仍小） |
+| **B. mask 按桶对齐** | `GGML_PAD(n_kv, 256)` | 每 256 步才重建一次；改动最小 |
+| C. 不动 | — | 现状 24.9 tok/s |
 
-**同一个观测，两种解释，修法完全不同** —— 如果按错的解释去改（比如去修 properties
-比对），就白费了。
+**A 的收益最大（图只捕获一次），但要确认 attention 内核能正确处理「mask 比实际 n_kv 宽」的情况**
+（多出来的列必须是 -inf）。**B 更保守**，先验证机制再谈优化。
+
+### 状态
+
+- **已交付并验证**：19.06 → 24.9 tok/s（+31%），质量 405 词/多样性 1.0
+- **已定位但未修**：mask 宽度随 n_kv 变 → CUDA Graph 无法复用
+- **需要**：在 `4838ffb` 上改 `build_attn_inp_kq_mask`，重编 llama.cpp
