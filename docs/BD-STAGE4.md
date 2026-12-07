@@ -1524,55 +1524,50 @@ CPU 侧还有 ~26ms/次的固定开销，来源是 **293 次 kernel launch + 141
 > 已经排除的方向（都实测过）：换 matmul 引擎（cuBLAS/MMQ 无差异）、
 > 移植 few-row 内核对 Turing、缩小 ubatch、embedding 上显存、n_ubatch 降到块大小。
 
-### 26ms 的真相：82 次图分割（MoE 路由在 CPU 上）
+### ⚠️ 关于「82 次图分割」的更正（我读错了数字）
 
-`GGML_SCHED_DEBUG=1` 一句话就暴露了：
-
-```
-sched_reserve: graph: nodes = 5039, splits = 82, input objects = 4, input tensors = 10
-```
-
-**5039 个节点、82 次分割。** 26ms ÷ 5039 = 5.2μs/节点（正常），
-但 **82 次分割才是主因**：每次分割 = D2H + 同步 + H2D，约 0.3ms → **25ms**。
-
-`GGML_SCHED_DEBUG=2` 看分割内容：
+一度以为找到了真凶：
 
 ```
-## SPLIT #0: CPU #0 inputs
-  #1: (GET_ROWS) token_embd.weight (272M) [CPU] | inp_tokens     ← embedding 在 CPU
-## SPLIT #2: CPU #1 inputs: ffnn_moe_logits-0 (1K)               ← MoE 路由在 CPU
-## SPLIT #4: CPU #1 inputs: CPUffnn_moe_logits-0 (1K)
+sched_reserve: graph: nodes = 5039, splits = 82
 ```
 
-**82 ≈ 40 层 × 2** —— 每层 MoE 的 `ffnn_moe_logits` → top-k 在 CPU 上跑，
-所以每层两次往返。
+并据此推断「82 ≈ 40 层 × 2，每层 MoE 路由在 CPU 上往返」。
 
-### 根因：`op_offload`
+**这个推断不成立。** 理由：
 
-```cpp
-// ggml-backend.cpp:1401
-if (sched->op_offload && src_backend_id == sched->n_backends - 1 &&
-        ggml_backend_buffer_is_host(src->buffer)) {
-    // → 该算子调度到 CPU
-}
-```
+1. `sched_reserve` 打印的是**为最坏情况（n_tokens=256）预留**的图，不是我们
+   2-token decode 的实际图。**82 是 reserve 的数字，不是运行时的。**
+2. 两个本该改变分割数的开关，实测**都没有改变它**：
 
-**只要某个张量在 host buffer 上，它后面的算子就被拉到 CPU。**
-`llm_load_tensors: CPU_Mapped model buffer size = 272.81 MiB` —— 那 272MB 就是
-`token_embd.weight`（`cannot be used with preferred buffer type CUDA_Host, using CPU instead`）。
+| 开关 | splits | 结论 |
+| --- | ---: | --- |
+| 默认 | 82 | — |
+| `--no-op-offload` | 82 | 不是 op_offload 造成的 |
+| `-ot ".+=CUDA0"`（全部张量上显存） | 82 | 不是 buffer 位置造成的 |
 
-### 下次的第一个测试（一行）
+3. 用 `GGML_SCHED_DEBUG=2` 数运行时的 `## SPLIT` 行得到 738 —— 但那是
+   prefill + 3 步 decode + reserve 的总和，无法归因到单次调用。
 
-```bash
-/content/bd ... --no-op-offload
-```
+**所以「82 次分割 = 26ms」这个结论要撤回。** 26ms 的来源仍未确定。
 
-`params.op_offload` 对应 CLI 开关。如果禁用后 82 次分割消失，就是 **~25ms 的收益**（几乎翻倍）。
+### 目前能确定的（都有实测支撑）
 
-### 同时准备的诊断补丁
+| 事实 | 证据 |
+| --- | --- |
+| GPU 只占 6% | nsys: 222ms GPU / 3.8s 墙钟 |
+| fwd 与 token 数无关 | block=1: 38.0ms，block=2: 37.6ms |
+| CUDA Graph 有害 | 禁用 29.5ms vs 启用 38.6ms |
+| 图从未被复用 | `warmup_complete` 需要「连续两次属性不变」，我们每次都变 |
+| 每次调用 293 kernel + 141 memcpy | `cuda_api_sum` |
 
-`patches/0002-cuda-graph-compute-timing.patch`：打印 `cgraph->n_nodes` 与
-`graph-check` / `node-loop` 两段耗时，用来确认「节点太多」还是「单节点太慢」。
+### 下次要做的（按成本排序）
+
+1. **应用 `patches/0002`**（打印 `cgraph->n_nodes` 与 `graph-check`/`node-loop` 分段耗时）
+   —— 这是唯一能直接回答「26ms 在哪」的办法，需要重编 llama.cpp（约 15 分钟）。
+2. 若 `node-loop` 占大头 → 数节点；若 `graph-check` 占大头 → 是
+   `ggml_cuda_graph_update_required` 的全节点 memcmp（即使不用 graph 也会走）。
+3. 备选：`GGML_CUDA_DISABLE_GRAPHS=1` 已确认有效，保持默认。
 
 ### 结论
 
