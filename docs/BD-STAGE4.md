@@ -1784,3 +1784,57 @@ memcmp 就失败。
 2. **减少 launch 次数**（算子融合），需改 ggml-cuda 的图
 
 两条都在 llama.cpp / ggml-cuda 层，不在 bd.cpp。
+
+## ⚠️ 更正：CUDA Graph **是**生效的，只是反复重捕获
+
+之前写「图从未激活」是错的。`-v` + `GGML_CUDA_GRAPH_DEBUG=1` 的输出证明它在工作：
+
+```
+CUDA Graph id 667 reused
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+CUDA Graph id 669 reused
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+```
+
+**8 个 token 里出现了 3 个不同的 graph id（667 → 669 → 671）。**
+每个新 id = 一次新的捕获。捕获成本 > 收益，所以「禁用 graph」反而快。
+
+### 完整的因果链（这次是真的）
+
+```cpp
+// 1. key 是「第一个节点的地址」
+static const void * ggml_cuda_graph_get_key(ggml_cgraph * cgraph) {
+    return cgraph->nodes[0];
+}
+
+// 2. llama.cpp 重建图 -> nodes[0] 换地址 -> 新 key -> 新的 CUDA graph -> 重新捕获
+// 3. 重建的原因是 can_reuse 失败：
+bool llm_graph_input_attn_kv::can_reuse(...) {
+    res &= self_k_idxs->ne[0] == params.ubatch.n_tokens;
+    res &= can_reuse_attn_mask(self_attn_mask, mctx, params.ubatch, params.cparams);
+}
+
+// 4. 而 mask 的复用检查里，这一条每步都不成立：
+res &= attn_mask.n_kv == mctx->get_n_kv();   // n_kv 随生成增长
+```
+
+**n_kv 每步增长 → mask 复用失败 → 图重建 → 新 key → 重新捕获 → 31.9ms。**
+
+### 修复：`patches/0003-graph-reuse-mask.py`
+
+放开 `attn_mask.n_kv == mctx->get_n_kv()` 这一条（mask 按 n_ctx 分配，
+形状不随 n_kv 变，只有内容变 —— 内容变化不影响图拓扑）。
+
+配套 `bench/rebuild_llama.py`：应用补丁 + 增量重编 + 自动测速对比。
+
+**如果成功，293 次 launch 会压成 1 次，31.9ms 有望降到个位数。**
+
+> 补丁已在本机验证：能正确应用、能干净还原（锚点匹配）。
+
+### 这个更正的意义
+
+「禁用 graph 更快」这个观测是对的，但**原因**错了：不是「graph 没生效」，
+而是「graph 生效了但反复重捕获，成本超过收益」。
+
+**同一个观测，两种解释，修法完全不同** —— 如果按错的解释去改（比如去修 properties
+比对），就白费了。
