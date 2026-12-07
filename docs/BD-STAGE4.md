@@ -1736,3 +1736,51 @@ llama_graph_n_input_tensors: input tensor 'attn_inp_kq_mask' [F16, ne=(4096,1,1,
 
 **结论：要启用 CUDA Graph，必须让图在多次调用之间复用（地址稳定）。
 这是 `llama_context` 层的改动，不是 ggml-cuda 的。**
+
+### 补充：图**有**在复用（43%），但 CUDA Graph 仍不激活
+
+用 `llama_perf_context().n_reused` 直接量：
+
+```
+[bd]   graph: n_reused=35 / n_p_eval=82 (reuse 43%)
+```
+
+**43% 的调用复用了图** —— 所以「图每次重建」这个推断也不对（至少不全是）。
+
+但 `GGML_CUDA_GRAPH_DEBUG=1` 从未打印过 `warmup complete`，说明
+`ggml_cuda_graph_update_required` 仍然每次都判定 `properties_changed == true`。
+
+### 还试过（无效）
+
+| 开关 | 结果 |
+| --- | --- |
+| `GGML_CUDA_GRAPH_OPT=1` | n_reused=35 不变，21.77 → 22.32 tok/s（噪声内） |
+| `-c 512` vs `-c 4096` | submit 都在 34ms，无关 |
+
+### 为什么 properties 会变（推测，未证实）
+
+```cpp
+ggml_cuda_graph::node_properties prop = {};
+memcpy(&prop.node, cgraph->nodes[i], sizeof(ggml_tensor));   // 整块 tensor
+...
+if (res || memcmp(&graph->node_props[i], &prop, sizeof(prop)) != 0) res = true;
+```
+
+比对的是**整个 `ggml_tensor` 结构体**，不只是 `data` 指针。
+只要结构体里任何一个字段每次不同（如 `src[]` 数组、`view_src`、内部缓存字段），
+memcmp 就失败。
+
+**下次的验证**：把 `node_properties` 的比对拆成逐字段，找出到底是哪个字段在变。
+这需要改 ggml-cuda 并重编（约 15 分钟）。
+
+### 这轮到此为止的确定结论
+
+```
+单次 llama_decode：31.9 ms CPU（293 次 launch × 109μs）+ 1.9 ms GPU
+```
+
+**GPU 完全不是瓶颈。要再快，只有两条路：**
+1. **让 CUDA Graph 激活**（293 → 1 次 launch），需查清 `properties_changed`
+2. **减少 launch 次数**（算子融合），需改 ggml-cuda 的图
+
+两条都在 llama.cpp / ggml-cuda 层，不在 bd.cpp。
