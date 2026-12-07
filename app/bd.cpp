@@ -267,6 +267,8 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
     bool state_clean = use_snap;   // true = 当前状态正好是干净的前缀
     double t_rest = 0, t_fwd = 0;   // TIMING
 
+    // 预填充也走 decode_block，它的耗时不属于任何 step —— 进循环前清零
+    g_submit_ms = 0; g_gpuwait_ms = 0; g_ref_submit_ms = 0; g_ref_wait_ms = 0;
     double t0 = now_ms();
 
     int cap_boost = 1;      // 重试时加倍步数
