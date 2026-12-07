@@ -24,12 +24,7 @@ if not os.path.isdir(SRC):
     print("没有 /tmp/src，先跑 redeploy.py 拉源码")
     sys.exit(1)
 
-# 1) 应用补丁
-HERE    = os.path.dirname(os.path.abspath(__file__))
-PATCH   = os.path.join(HERE, "..", "patches", "0003-graph-reuse-mask.py")
-rc = sh(f"python3 {PATCH} {SRC}")
-if rc != 0:
-    sys.exit(1)
+# 1) 不需要补丁 —— 只重编（改 llama.cpp 源码时手工改 /tmp/src）
 
 # 2) 配置（只编 CUDA backend，关掉用不到的）
 if not os.path.isdir(BUILD):

@@ -7,7 +7,7 @@
 
 ## 结论摘要（先看这里）
 
-**最终成绩：2.19 → 23.9 tok/s（10.9×）。质量实测：512 / 1536 token 的 5 段多样性全为 1.000，
+**最终成绩：2.19 → 23.9 tok/s（n=256，10.9×）；n=128 时是 24.9（11.4×）。质量实测：512 / 1536 token 的 5 段多样性全为 1.000，
 Python 编程输出结构完整。**
 
 ### 有效的改动（按贡献排序）
@@ -1879,3 +1879,38 @@ KV cache 里**未初始化**的区间，配合 -inf mask 理论上结果正确�
 **或者：接受 24.9 tok/s 是这个设计在 T4 上的实际水平。**
 从 2.19 到 24.9 是 11.4×，剩下的是「llama.cpp 的调度开销」，
 不在块扩散算法本身。
+
+---
+
+## 阶段 5 收尾：明天从哪继续
+
+### 已经确定的事（不用再试）
+
+| 结论 | 依据 |
+| --- | --- |
+| GPU 只占 6% | nsys decode-only：222ms GPU / 3.8s 墙钟 |
+| 瓶颈是 `llama_decode` 的 CPU 时间 | submit 31.9ms / fwd 33.8ms（94%） |
+| 每次调用 293 次 launch | `cuda_api_sum`：18773 次 / 64 token |
+| CUDA Graph 无法跨步复用 | `fattn.cu:149` 要求 `mask->ne[0] == K->ne[1]`，K 长度跟随 n_kv |
+| 换 matmul 引擎无用 | cuBLAS / MMQ / 默认耗时相同 |
+| few-row 内核对 Turing 关闭 | `ampere_mma_available(7.5)` 为假 |
+
+### 明天唯一值得做的
+
+**算子融合**：把 elementwise 链（norm / rope / silu / add / mul）融进相邻的 matmul，
+减少 293 次 launch 的次数。
+
+- 入口：`ggml/src/ggml-cuda/ggml-cuda.cu` 的 `ggml_backend_cuda_graph_compute` 逐节点循环
+- 参考：同目录 `fusion.cu` 已有现成范式（`ggml_cuda_try_fuse_*`）
+- 先做的事：确认 Clover 的图里哪些算子**没被** `fusion.cu` 覆盖
+  （`GGML_SCHED_DEBUG=2` 能看到完整图）
+
+**预期**：不确定。可能 10~30%，也可能没有 —— 因为之前的证据显示
+「换 matmul 引擎不影响总时间」，说明时间可能花在别处。
+**所以第一步应该是量，不是改。**
+
+### 环境备忘
+
+- Colab 上 llama.cpp 源码在 `/tmp/src`，版本固定 `4838ffb`
+- 本机 `llamasrc/` 是**不同版本**，读代码时别搞混（这次栽在这上面）
+- 重编用 `bench/rebuild_llama.py`（约 15~25 分钟）
