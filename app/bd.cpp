@@ -249,13 +249,7 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
         E.batch.seq_id[i][0] = 0;
         E.batch.logits[i]    = false;
     }
-    const double _r0 = now_ms();
     if (llama_decode(E.ctx, E.batch) != 0) return false;
-    const double _r1 = now_ms();
-    llama_synchronize(E.ctx);
-    const double _r2 = now_ms();
-    g_ref_submit_ms += _r1 - _r0;
-    g_ref_wait_ms   += _r2 - _r1;
 
     std::vector<llama_token> seq = toks;
     std::vector<llama_token> out;
@@ -486,9 +480,13 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
             // 前缀内容用不到（with_prefix=false 时只需 seq.size() 当基准位置），
             // 用 stub 避免每块复制整个前缀。
             pos_stub.resize(block_start);
-            if (rm_ok && restore(E) &&
-                (n_new == 0 || decode_block(E, pos_stub, committed, none_log, false)) &&
-                snapshot(E)) {
+            // refresh 也走 decode_block，它的 submit 要单独统计（否则会混进 step 的账）
+            const double _ps = g_submit_ms, _pw = g_gpuwait_ms;
+            const bool _rok = rm_ok && restore(E) &&
+                (n_new == 0 || decode_block(E, pos_stub, committed, none_log, false));
+            g_ref_submit_ms += g_submit_ms - _ps;  g_submit_ms  = _ps;
+            g_ref_wait_ms   += g_gpuwait_ms - _pw; g_gpuwait_ms = _pw;
+            if (_rok && snapshot(E)) {
                 state_clean = true;
             } else {
                 use_snap = false;
