@@ -25,8 +25,9 @@ if not os.path.isdir(SRC):
     sys.exit(1)
 
 # 1) 应用补丁
-rc = sh(f"python3 {os.path.dirname(os.path.abspath(__file__))}/../patches/"
-        f"0003-graph-reuse-mask.py {SRC}")
+HERE    = os.path.dirname(os.path.abspath(__file__))
+PATCH   = os.path.join(HERE, "..", "patches", "0003-graph-reuse-mask.py")
+rc = sh(f"python3 {PATCH} {SRC}")
 if rc != 0:
     sys.exit(1)
 
