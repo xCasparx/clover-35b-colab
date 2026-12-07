@@ -117,7 +117,8 @@ static bool init(Engine & E, const std::string & path, int ngl, int n_ctx, int b
     auto cp = llama_context_default_params();
     cp.n_ctx    = n_ctx;
     cp.n_batch  = n_ctx;
-    cp.n_ubatch = block;   // 只按块大小预留：max(block,256) 会让调度器按 256 token 预留 37k 节点的图
+    // n_ubatch=block 会让程序静默失败（实测 block=2 时无任何输出），保持 256 下限
+    cp.n_ubatch = std::max(block, 256);
     cp.no_perf  = true;
     // n_rs_seq 必须覆盖块内并发位置；设成 1 会让 state save/restore 失败并降级到 replay（实测 13 -> 2.6 tok/s）
     cp.n_rs_seq = (uint32_t) (block + 1);
