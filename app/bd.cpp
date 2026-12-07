@@ -38,7 +38,9 @@ static double g_rest_ms    = 0.0;   // 状态回滚累计
 static double g_logit_ms   = 0.0;   // CPU 侧 logit 处理累计
 static double g_refresh_ms = 0.0;
 static double g_submit_ms  = 0.0;   // llama_decode 的 CPU 提交耗时
-static double g_gpuwait_ms = 0.0;   // 同步时剩余等待（GPU 实际执行）   // 每块定稿后的重编 + 快照
+static double g_gpuwait_ms = 0.0;   // 同步时剩余等待（GPU 实际执行）
+static double g_ref_submit_ms = 0.0;  // refresh 的 llama_decode 提交耗时
+static double g_ref_wait_ms   = 0.0;   // 每块定稿后的重编 + 快照
 static long   g_rest_n     = 0;
 static int    g_ovr_experts = 0;    // --experts 覆盖专家数，0 = 不覆盖
 static int    g_logit_k    = 0;     // --logit-k 只给前 K 个 pending 位置算 logits（测过：8→1 只省 5ms）
@@ -163,7 +165,14 @@ static bool decode_block(Engine & E, const std::vector<llama_token> & seq,
         // CUDA Graph 才能复用（否则每步重捕获 37k 节点的图，约 35ms）。
         E.batch.logits[idx]    = (g_logits_all || want_logits[i]) ? true : false;
     }
-    return llama_decode(E.ctx, E.batch) == 0;
+    const double _s0 = now_ms();
+    const bool okk = llama_decode(E.ctx, E.batch) == 0;
+    const double _s1 = now_ms();
+    llama_synchronize(E.ctx);            // 分离「CPU 提交」与「GPU 执行」
+    const double _s2 = now_ms();
+    g_submit_ms  += _s1 - _s0;
+    g_gpuwait_ms += _s2 - _s1;
+    return okk;
 }
 
 static bool snapshot(Engine & E) {
@@ -240,14 +249,13 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
         E.batch.seq_id[i][0] = 0;
         E.batch.logits[i]    = false;
     }
-    const double _t0 = now_ms();
+    const double _r0 = now_ms();
     if (llama_decode(E.ctx, E.batch) != 0) return false;
-    const double _t1 = now_ms();
-    // 分离「CPU 提交」与「GPU 执行」：llama_decode 返回后 GPU 可能还在跑。
+    const double _r1 = now_ms();
     llama_synchronize(E.ctx);
-    const double _t2 = now_ms();
-    g_submit_ms  += _t1 - _t0;
-    g_gpuwait_ms += _t2 - _t1;
+    const double _r2 = now_ms();
+    g_ref_submit_ms += _r1 - _r0;
+    g_ref_wait_ms   += _r2 - _r1;
 
     std::vector<llama_token> seq = toks;
     std::vector<llama_token> out;
@@ -537,8 +545,10 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
                     v.front(), v[n/2], v[(int)(n*0.9)], v.back(), g_blk_capped, n,
                     100.0 * g_blk_capped / n);
         }
-        fprintf(stderr, "[bd]   submit %.1f ms/step | gpu-wait %.1f ms/step\n",
+        fprintf(stderr, "[bd]   step: submit %.1f | gpu-wait %.1f ms\n",
                 g_submit_ms / nst, g_gpuwait_ms / nst);
+        fprintf(stderr, "[bd]   refresh: submit %.1f | gpu-wait %.1f ms (per block)\n",
+                g_ref_submit_ms / (blocks ? blocks : 1), g_ref_wait_ms / (blocks ? blocks : 1));
         fprintf(stderr, "[bd]   (cpu-logit %.0f%% of gen, restore %.0f%%)\n",
                 100.0 * g_logit_ms / gen, 100.0 * t_rest / gen);
     }
