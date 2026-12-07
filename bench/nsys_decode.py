@@ -8,6 +8,7 @@
 用法（Colab）：
     !cd /tmp && curl -sL https://codeload.github.com/xCasparx/clover-35b-colab/tar.gz/refs/heads/main|tar xz && python3 clover-35b-colab-main/bench/nsys_decode.py
 """
+import os
 import re
 import subprocess
 
@@ -27,6 +28,16 @@ def sh(c, t=1800):
     r = subprocess.run(c, shell=True, capture_output=True, text=True, timeout=t)
     return r.returncode, r.stdout + r.stderr
 
+
+# 新会话里什么都没有 —— 先部署（模型 12.5GB + 头文件 + 编译），约 6 分钟
+if not os.path.exists("/content/bds"):
+    print("deploying first ...", flush=True)
+    here = os.path.dirname(os.path.abspath(__file__))
+    rc, out = sh(f"python3 {here}/redeploy.py", t=1800)
+    print("deploy rc=", rc, out[-300:] if rc != 0 else "", flush=True)
+    # redeploy 产出 /content/bd，这里要 /content/bds，直接复用
+    if os.path.exists("/content/bd"):
+        sh("cp /content/bd /content/bds")
 
 subprocess.run("apt-get install -y -q nsight-systems-cli >/dev/null 2>&1 || true", shell=True)
 print("nsys:", subprocess.run("which nsys", shell=True, capture_output=True, text=True).stdout.strip() or "MISSING",
