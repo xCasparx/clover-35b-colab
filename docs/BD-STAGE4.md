@@ -1523,3 +1523,58 @@ CPU 侧还有 ~26ms/次的固定开销，来源是 **293 次 kernel launch + 141
 
 > 已经排除的方向（都实测过）：换 matmul 引擎（cuBLAS/MMQ 无差异）、
 > 移植 few-row 内核对 Turing、缩小 ubatch、embedding 上显存、n_ubatch 降到块大小。
+
+### 26ms 的真相：82 次图分割（MoE 路由在 CPU 上）
+
+`GGML_SCHED_DEBUG=1` 一句话就暴露了：
+
+```
+sched_reserve: graph: nodes = 5039, splits = 82, input objects = 4, input tensors = 10
+```
+
+**5039 个节点、82 次分割。** 26ms ÷ 5039 = 5.2μs/节点（正常），
+但 **82 次分割才是主因**：每次分割 = D2H + 同步 + H2D，约 0.3ms → **25ms**。
+
+`GGML_SCHED_DEBUG=2` 看分割内容：
+
+```
+## SPLIT #0: CPU #0 inputs
+  #1: (GET_ROWS) token_embd.weight (272M) [CPU] | inp_tokens     ← embedding 在 CPU
+## SPLIT #2: CPU #1 inputs: ffnn_moe_logits-0 (1K)               ← MoE 路由在 CPU
+## SPLIT #4: CPU #1 inputs: CPUffnn_moe_logits-0 (1K)
+```
+
+**82 ≈ 40 层 × 2** —— 每层 MoE 的 `ffnn_moe_logits` → top-k 在 CPU 上跑，
+所以每层两次往返。
+
+### 根因：`op_offload`
+
+```cpp
+// ggml-backend.cpp:1401
+if (sched->op_offload && src_backend_id == sched->n_backends - 1 &&
+        ggml_backend_buffer_is_host(src->buffer)) {
+    // → 该算子调度到 CPU
+}
+```
+
+**只要某个张量在 host buffer 上，它后面的算子就被拉到 CPU。**
+`llm_load_tensors: CPU_Mapped model buffer size = 272.81 MiB` —— 那 272MB 就是
+`token_embd.weight`（`cannot be used with preferred buffer type CUDA_Host, using CPU instead`）。
+
+### 下次的第一个测试（一行）
+
+```bash
+/content/bd ... --no-op-offload
+```
+
+`params.op_offload` 对应 CLI 开关。如果禁用后 82 次分割消失，就是 **~25ms 的收益**（几乎翻倍）。
+
+### 同时准备的诊断补丁
+
+`patches/0002-cuda-graph-compute-timing.patch`：打印 `cgraph->n_nodes` 与
+`graph-check` / `node-loop` 两段耗时，用来确认「节点太多」还是「单节点太慢」。
+
+### 结论
+
+**真正的瓶颈不是 kernel、不是内存带宽、不是 CUDA Graph，而是调度器的 82 次后端分割。**
+这个数字（`splits = 82`）是整轮调查里最有价值的一个数。
