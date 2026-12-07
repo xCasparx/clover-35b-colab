@@ -1395,3 +1395,100 @@ block=2、512 token 的账：
 | 更小的模型 | 4× | 没有小号块扩散模型可用 |
 
 **refresh 那 33% 是唯一还有量级余量的目标，但它在语义上不可去 —— 除非接受 1 步定稿的质量崩。**
+
+## 阶段 5：GPU 只占 6% —— 瓶颈一直在 CPU（2026-12-07）
+
+### 决定性测量
+
+`nsys` decode-only 剖析（短 prompt + 64 步）：
+
+```
+===== default | 14.47 tok/s =====
+  total GPU  222.1 ms   →  3.5 ms/token
+```
+
+**GPU 每 token 只忙 3.5ms，而墙钟是 69ms —— 利用率 6%。**
+3.5ms 正好等于「1.1GB 专家权重 ÷ 320GB/s」的理论值，**GPU 已经在做理论最小功。**
+
+### 三个推论，全部被验证
+
+**① fwd 与 token 数无关**
+
+| block | fwd（每次 llama_decode） |
+| ---: | ---: |
+| 1 | 38.0 ms |
+| 2 | 37.6 ms |
+
+**2 个 token 和 1 个 token 一样贵** → 这是固定的 CPU 开销，不是计算。
+
+**② CUDA Graph 反而有害**
+
+```
+G=1 (禁用)  fwd 29.4 / 30.9 ms   24.47 / 23.89 tok/s
+G=0 (启用)  fwd 38.2 / 31.5 ms   23.82 / 22.84 tok/s
+```
+
+原因见下。
+
+**③ 根因：`out_ids` 每步都变**
+
+verbose 日志暴露了：
+
+```
+sched_reserve: max nodes = 37296
+llama_graph_n_input_tensors: input tensor 'out_ids' [32, ne=(1,1,1,1)] is used by node 'node_4981'
+```
+
+llama.cpp 把「哪些位置要算 logits」编码成图输入张量 `out_ids`。
+**BD 每步都在改 `pending`（未定稿位置集合）→ `out_ids` 每步变 → 37k 节点的图每步重捕获。**
+
+### 修复：让 out_ids 恒定
+
+每步都请求**所有**位置的 logits（多算 1 个 logit 只值 0.7ms）：
+
+```cpp
+E.batch.logits[idx] = (g_logits_all || want_logits[i]) ? true : false;
+```
+
+**实测：fwd 37.0 → 28.3ms，n=256 从 19.06 → 21.74 tok/s（+14%）。**
+
+再加上 `GGML_CUDA_DISABLE_GRAPHS=1`（图本来就在反复重捕获，禁用更稳）：
+
+**n=128 稳定在 24.2 tok/s。**
+
+### 两个失败的尝试（记录以免重走）
+
+| 尝试 | 结果 |
+| --- | --- |
+| `n_ubatch = block`（按块大小预留） | **静默失败**：跑完没有任何 `[bd]` 输出。虽然 `sched_reserve` 按 256 token 预留 37k 节点看起来浪费，这个值不能降到块大小 |
+| `FORCE_MMQ=1` | n=256 下 18.93 vs 19.18（无差异）；n=64 的 16.90 是预热假象 |
+
+### 另一个发现：few-row 内核对 Turing 是关的
+
+```cpp
+// mmq-few.cu
+if (!ampere_mma_available(cc) || cc >= GGML_CUDA_CC_RUBIN) {
+    return 0;   // T4 = Turing 7.5 → 整个 few-row 路径禁用
+}
+```
+
+`mmq_few` 是专为「少行」（正是 n_tokens=2）设计的内核，但依赖 Ampere 的 tensor core MMA。
+**不过这条路即使打通也没用** —— cuBLAS / MMQ / 默认三者耗时相同，说明矩阵乘法不在关键路径上。
+
+### 累计
+
+| 阶段 | tok/s | 相对 |
+| --- | ---: | ---: |
+| 原始 | 2.19 | 1.00× |
+| + 崩溃修复 / joint / block 2 | 6.70 | 3.06× |
+| + CPU logit / refresh / ondevice | 19.06 | 8.70× |
+| **+ out_ids 恒定 + 禁用 graph** | **24.2** | **11.0×** |
+
+### 下一步（真正的瓶颈）
+
+CPU 侧还有 ~26ms/次的固定开销，来源是 **293 次 kernel launch + 141 次 cudaMemcpyAsync**（每次 decode 调用）。
+`cudaMemcpyAsync` 占 API 时间的 **99.9%**，其中 Host-to-Device 5836 次。
+
+**要真正突破，需要减少每次 decode 的 API 调用数** —— 这是 ggml-cuda 层面的事：
+- 把 out_ids 之外还会变化的图输入也固定住
+- 或者让 CUDA Graph 能在「位置变化」时复用（llama.cpp 目前做不到）
