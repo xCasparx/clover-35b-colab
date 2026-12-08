@@ -47,6 +47,7 @@ static int    g_logit_k    = 0;     // --logit-k 只给前 K 个 pending 位置�
 // 以下三个是实验开关，实测无效（详见 docs/BD-STAGE4.md），保留以便复现：
 static int    g_adaptive   = 0;
 static int    g_rep_guard  = 0;
+static int    g_steps_pb = 0;   // --steps N：每块固定 N 步（0 = 用阈值）
 static int    g_rs_seq_override = -1;  // --rs-seq N 覆盖 n_rs_seq（-1 = 用 block+1）
 static int    g_logits_all = 1;     // 1 = 始终给所有位置算 logits（out_ids 恒定 -> CUDA Graph 可复用）     // --rep-guard K 检测尾部周期重复，回滚重试
 static int    g_commit_at  = -1;
@@ -389,14 +390,26 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
             for (int i = 0; i < E.block; ++i) if (pending[i]) ord.push_back(i);
             std::sort(ord.begin(), ord.end(), [&](int a, int b) { return conf[a] > conf[b]; });
             int moved = 0; double cum = 1.0;
-            for (int idx : ord) {
-                // 单点保护：置信度太低的位置不提交，留到下一步细化。
-                // ord 按置信度降序，所以一旦低于下限就可以整体停止。
-                if (g_floor_conf > 0.f && conf[idx] < g_floor_conf) break;
-                double c = std::max(1e-6, (double) conf[idx]);
-                if (moved > 0 && cum * c < (double) E.joint) break;
-                cum *= c;
-                blk[idx] = pred[idx]; pending[idx] = 0; --left; ++moved;
+            if (g_steps_pb > 0) {
+                // 官方 LLaDA 调度：每步固定提交 k = ceil(剩余 / 剩余步数) 个，
+                // 不看阈值。get_num_transfer_tokens() 的等价形式。
+                // 这样 mask 数量均匀下降，模型始终面对「合理的 mask 密度」。
+                const int rem_steps = std::max(1, g_steps_pb - (steps - 1));
+                const int k = std::max(1, (left + rem_steps - 1) / rem_steps);
+                for (int idx : ord) {
+                    if (moved >= k) break;
+                    blk[idx] = pred[idx]; pending[idx] = 0; --left; ++moved;
+                }
+            } else {
+                for (int idx : ord) {
+                    // 单点保护：置信度太低的位置不提交，留到下一步细化。
+                    // ord 按置信度降序，所以一旦低于下限就可以整体停止。
+                    if (g_floor_conf > 0.f && conf[idx] < g_floor_conf) break;
+                    double c = std::max(1e-6, (double) conf[idx]);
+                    if (moved > 0 && cum * c < (double) E.joint) break;
+                    cum *= c;
+                    blk[idx] = pred[idx]; pending[idx] = 0; --left; ++moved;
+                }
             }
             if (moved == 0 && !ord.empty()) {
                 int i0 = ord[0];
@@ -604,6 +617,7 @@ int main(int argc, char ** argv) {
         else if (a == "--rep-guard") g_rep_guard = std::stoi(next());
         else if (a == "--logits-all") g_logits_all = std::stoi(next());
         else if (a == "--rs-seq") g_rs_seq_override = std::stoi(next());
+        else if (a == "--steps") g_steps_pb = std::stoi(next());
         else if (a == "--commit-at") g_commit_at = std::stoi(next());
         else if (a == "--floor") g_floor_conf = std::stof(next());
         else if (a == "--replay") replay = true;
