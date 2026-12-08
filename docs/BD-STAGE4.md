@@ -2010,3 +2010,67 @@ else { const int64_t K = n_rs_seq + 1; for (t=1..K) ggml_cpy(...); }   // K 次/
 - quantize_q8_1 是 MMVQ 的固有步骤
 
 **诚实的结论：在不动 llama.cpp 的 GDN 实现的前提下，24.9 tok/s 接近上限。**
+
+## 阶段 6 补充：环缓存的收益测算（结论：不值得）
+
+用户提出「重写 GDN 状态管理，用环形缓冲区替代拷贝」。**先算了收益，结论是别做。**
+
+### 代码里只有 4 个 cpy
+
+`src/models/delta-net-base.cpp` 全文只有 4 处 `ggml_cpy`：
+
+| 行 | 位置 | 次数 |
+| ---: | --- | ---: |
+| 493 | `n_rs_seq == 0` 分支 | 1 |
+| 517 | `for t=1..K` 循环（我们的路径，K=4） | **4** |
+| 553 | recurrent state 更新 | 1 |
+| 600 | 辅助函数 | 1 |
+
+### 但实测是 33 次/层
+
+`GGML_SCHED_DEBUG=2` 的节点 dump（第一层）：
+
+```
+node # 21/24/27/30: (CPY): cache_r_10 (96K) x4     <- 就是 K=4 的循环
+node # 73:          (CPY): cache_r_10 (2M)          <- 我们的快照
+node # 75/76:       (CPY): attn_output-0 (16K) x2   <- GDN 输出被转两次
+node # 41/42:       (CPY): conv_output_silu-0 (32K) <- conv 输出
+```
+
+**每层约 9 次可见的，其中 4 次是循环。**
+
+### 收益测算
+
+| 项 | 数值 |
+| --- | ---: |
+| 环形缓冲区能省 | 4 次/层 × 40 = **160 次/步** |
+| 占 cpy 总数（1320） | **12%** |
+| 占全部 launch（5720） | **2.8%** |
+
+**即使完美实现，也只有 2.8%。不值得几小时的重写 + 多轮 15~25 分钟的编译。**
+
+### 真正的大头
+
+剩下的 cpy 是 **f32 ↔ bf16 的往返转换**，根因在：
+
+```cpp
+// ggml/src/ggml-cuda/ssm-conv.cu:192
+GGML_ASSERT(src0->type == GGML_TYPE_F32);
+GGML_ASSERT(out->type == GGML_TYPE_F32);
+```
+
+**GDN 的内核全是 F32-only，而模型的激活是 bf16** —— 每个 GDN 子操作的边界都要转两次。
+
+`attn_output-0`、`conv_output_silu-0` 各被转两次，就是这个原因。
+
+### 所以真正该做的是（如果还要继续）
+
+**把 GDN 的内核模板化到 bf16**：
+- `ssm-conv.cu`（207 行，硬编码 `float`）
+- `gated_delta_net.cu`（539 行）
+- 可能要动 `delta-net-base.cpp` 的图构建
+
+**这比环形缓冲区大得多，但省的是 23% 的 launch，不是 2.8%。**
+
+**且要先量清楚**：27 次/层里到底几次来自 GDN、几次来自 MoE。
+（`GGML_SCHED_DEBUG=2` 的完整 CPY 直方图 —— 这次没取到，UI 一直不执行单元格。）
