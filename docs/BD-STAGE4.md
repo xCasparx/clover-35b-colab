@@ -2245,3 +2245,51 @@ block=16 steps= 8 temp=0.7 | 28.11 tok/s | 多样性 1.000   （但输出是 "1:
 **要赢 AR 必须「一次前向定稿 ≥2 个 token」，而这正是文献和实测都证明会崩的操作。**
 
 **这不是实现问题，是扩散语言模型并行解码的固有代价。**
+
+## 阶段 7 补充：新的关键发现 —— coreset 依赖批内的 token 数
+
+`src/models/clover-moe.cpp:204` 的 `build_clover_coreset` 是**按整批 token 的聚合专家质量**
+来决定保留哪些专家的：
+
+```cpp
+ggml_tensor * build_clover_coreset(ggml_tensor * logits) {
+    const int64_t width = logits->ne[1];        // = 本批 token 数
+    auto * probs  = ggml_soft_max(ctx0, logits);
+    auto * ids    = build_clover_top_k(logits, n_expert_used);
+    auto * shaped = ggml_reshape_3d(ctx0, probs, 1, n_expert, width);
+    auto * mass   = ggml_get_rows(ctx0, shaped, ids);
+    auto * selected = ggml_set_rows(ctx0, zero, mass, ids);
+    // ↓ 按 token 求和 —— 整批聚合
+    auto * totals = ggml_sum_rows(ctx0, ggml_cont(ctx0, ggml_transpose(ctx0, selected)));
+    auto * normalized = ggml_div(ctx0, totals, ggml_sum_rows(ctx0, totals));
+    auto * keep = ggml_step(ctx0, ggml_scale_bias(ctx0, previous, -1.0f,
+                                                  hparams.clover_coreset_top_p));
+    return ggml_add(ctx0, logits, mask);   // 屏蔽掉 coreset 之外的专家
+}
+```
+
+**这意味着：**
+
+| | batch 里的 token 数 | coreset 的统计样本 |
+| --- | ---: | --- |
+| 官方 `llama-diffusion-cli` | 整条序列（如 128） | 128 个 token 的聚合 |
+| 我的增量实现 | **2（只有块）** | **2 个 token 的聚合** |
+
+**专家子集是按「2 个 token」选的，和按「128 个 token」选的很可能不是同一批。**
+这会让模型的 MoE 路径与训练/官方推理时的行为不一致。
+
+### 待验证的假设（下次第一件事）
+
+**用全量重编（`--replay`，即官方做法）对比增量快照的质量。**
+
+- 如果全量重编的 block=8 质量正常 → **coreset 的样本量就是根因**，
+  解法是「解码时带上一段前缀窗口」（例如最近 64 个 token），
+  这样 coreset 有足够样本，而不用 O(n²) 全量重编。
+- 如果两者一样差 → 回到「并行解码固有退化」的结论。
+
+**`bench/full_vs_inc.py` 已经写好，但因为 GPU 配额用完没跑成。**
+
+### 关于「为什么单元格不执行」
+
+整晚反复出现的「命令输进去了但没输出」，根因是**免费 GPU 配额耗尽**
+（右侧面板：`目前没有可用的運算單元`）。不是操作问题，也不是代码问题。
