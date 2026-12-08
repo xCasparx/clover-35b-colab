@@ -47,6 +47,7 @@ static int    g_logit_k    = 0;     // --logit-k 只给前 K 个 pending 位置�
 // 以下三个是实验开关，实测无效（详见 docs/BD-STAGE4.md），保留以便复现：
 static int    g_adaptive   = 0;
 static int    g_rep_guard  = 0;
+static float  g_rep_pen = 0.9f;  // --rep-pen P：近期出现过的 token 的 logit 惩罚
 static float  g_temp = 0.0f;    // --temp T：0 = argmax（贪心），>0 = 按温度采样
 static unsigned g_rng = 12345u;  // 采样用随机数
 static int    g_steps_pb = 0;   // --steps N：每块固定 N 步（0 = 用阈值）
@@ -364,7 +365,7 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
                     if (v == MASK_ID) continue;
                     float x = lg[v];
                     if (hist[v] > 0) {
-                        x -= 0.9f;
+                        x -= g_rep_pen;
                         x = x > 0 ? x / 1.05f : x * 1.05f;
                     }
                     adj_buf[v] = x;
@@ -479,7 +480,7 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
                     if (v == MASK_ID) continue;
                     float x = lg[v];
                     if (hist[v] > 0) {
-                        x -= 0.9f;
+                        x -= g_rep_pen;
                         x = x > 0 ? x / 1.05f : x * 1.05f;
                     }
                     if (x > bv) { bv = x; best = v; }
@@ -645,6 +646,7 @@ int main(int argc, char ** argv) {
         else if (a == "--rs-seq") g_rs_seq_override = std::stoi(next());
         else if (a == "--steps") g_steps_pb = std::stoi(next());
         else if (a == "--temp") g_temp = std::stof(next());
+        else if (a == "--rep-pen") g_rep_pen = std::stof(next());
         else if (a == "--commit-at") g_commit_at = std::stoi(next());
         else if (a == "--floor") g_floor_conf = std::stof(next());
         else if (a == "--replay") replay = true;
