@@ -15,9 +15,10 @@ env["GGML_CUDA_DISABLE_GRAPHS"] = "1"
 PROMPT = "Write_a_short_story_about_a_lighthouse_keeper"
 
 CASES = [
-    (8, 8),
-    (16, 16),
-    (32, 32),
+    (4, 2),   # 2 token/步 + 采样
+    (8, 4),   # 2 token/步 + 采样
+    (8, 8),   # 1 token/步 + 采样
+    (16, 8),  # 2 token/步 + 采样
 ]
 
 
@@ -34,6 +35,7 @@ for block, steps in CASES:
            "-c", "4096", "-p", PROMPT, "-n", "256", "--snapshot", "--block", str(block)]
     if steps:
         cmd += ["--steps", str(steps)]
+    cmd += ["--temp", os.environ.get("TEMP", "0.7")]
     try:
         r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=1200)
     except Exception as e:
@@ -46,7 +48,7 @@ for block, steps in CASES:
     w = body.split()
     d = diversity(body)
     tag = "OK  " if d > 0.9 else "退化"
-    print(f"{tag} block={block:2d} steps={steps or '-':>2} | "
+    print(f"{tag} block={block:2d} steps={steps or '-':>2} temp={os.environ.get(chr(84)+chr(69)+chr(77)+chr(80),chr(48)+chr(46)+chr(55))} | "
           f"{toks.group(1) if toks else '?':>6} tok/s | "
           f"p50={spb.group(1) if spb else '?'} p90={spb.group(2) if spb else '?'} | "
           f"多样性 {d:.3f} | {' '.join(w[-12:])[:90]}", flush=True)

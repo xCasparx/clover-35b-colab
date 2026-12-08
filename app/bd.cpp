@@ -47,6 +47,8 @@ static int    g_logit_k    = 0;     // --logit-k 只给前 K 个 pending 位置�
 // 以下三个是实验开关，实测无效（详见 docs/BD-STAGE4.md），保留以便复现：
 static int    g_adaptive   = 0;
 static int    g_rep_guard  = 0;
+static float  g_temp = 0.0f;    // --temp T：0 = argmax（贪心），>0 = 按温度采样
+static unsigned g_rng = 12345u;  // 采样用随机数
 static int    g_steps_pb = 0;   // --steps N：每块固定 N 步（0 = 用阈值）
 static int    g_rs_seq_override = -1;  // --rs-seq N 覆盖 n_rs_seq（-1 = 用 block+1）
 static int    g_logits_all = 1;     // 1 = 始终给所有位置算 logits（out_ids 恒定 -> CUDA Graph 可复用）     // --rep-guard K 检测尾部周期重复，回滚重试
@@ -378,8 +380,32 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
                     if (d < cut) continue;
                     sum += (double) expf(d - bv);
                 }
-                pred[i] = best;
-                conf[i] = sum > 0 ? (float) (1.0 / sum) : 0.f;
+                if (g_temp > 0.f) {
+                    // 温度采样：贪心会在扩散解码里陷入重复循环（forty forty forty），
+                    // 采样能打散它。官方 diffusion 参数里也有 alg_temp / gumbel noise。
+                    double s2 = 0.0;
+                    for (int v = 0; v < E.n_vocab; ++v) {
+                        if (v == MASK_ID) continue;
+                        const float d = adj_buf[v];
+                        if (d < cut) continue;
+                        s2 += (double) expf((d - bv) / g_temp);
+                    }
+                    g_rng = g_rng * 1664525u + 1013904223u;
+                    const double r = (g_rng >> 8) / 16777216.0 * s2;
+                    double acc = 0.0; int pick = best;
+                    for (int v = 0; v < E.n_vocab; ++v) {
+                        if (v == MASK_ID) continue;
+                        const float d = adj_buf[v];
+                        if (d < cut) continue;
+                        acc += (double) expf((d - bv) / g_temp);
+                        if (acc >= r) { pick = v; break; }
+                    }
+                    pred[i] = pick;
+                    conf[i] = s2 > 0 ? (float) (expf((adj_buf[pick] - bv) / g_temp) / s2) : 0.f;
+                } else {
+                    pred[i] = best;
+                    conf[i] = sum > 0 ? (float) (1.0 / sum) : 0.f;
+                }
             }
             g_logit_ms += now_ms() - _tl;
 
@@ -618,6 +644,7 @@ int main(int argc, char ** argv) {
         else if (a == "--logits-all") g_logits_all = std::stoi(next());
         else if (a == "--rs-seq") g_rs_seq_override = std::stoi(next());
         else if (a == "--steps") g_steps_pb = std::stoi(next());
+        else if (a == "--temp") g_temp = std::stof(next());
         else if (a == "--commit-at") g_commit_at = std::stoi(next());
         else if (a == "--floor") g_floor_conf = std::stof(next());
         else if (a == "--replay") replay = true;
