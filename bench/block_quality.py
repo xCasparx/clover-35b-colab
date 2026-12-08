@@ -25,9 +25,11 @@ def diversity(txt):
     return len(set(g)) / len(g)
 
 
-for block in (2, 4, 8, 16):
+RG = os.environ.get("RG", "0")   # 1 = 开启 rep-guard
+for block in (4, 8, 16):
     cmd = ["/content/bd", "-m", "/content/models/clover.gguf", "-ngl", "99",
-           "-c", "4096", "-p", PROMPT, "-n", "256", "--snapshot", "--block", str(block)]
+           "-c", "4096", "-p", PROMPT, "-n", "256", "--snapshot", "--block", str(block),
+           "--rep-guard", RG]
     try:
         r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=1200)
     except Exception as e:
@@ -41,7 +43,7 @@ for block in (2, 4, 8, 16):
     body = re.sub(r"</?think>", " ", out)
     w = body.split()
     tail = " ".join(w[-18:]) if w else "(空)"
-    print(f"\n===== block={block} | {toks.group(1) if toks else '?'} tok/s | "
+    print(f"\n===== block={block} rep_guard={RG} | {toks.group(1) if toks else '?'} tok/s | "
           f"fwd {fwd.group(1) if fwd else '?'} ms | p50 {spb.group(1) if spb else '?'} steps =====", flush=True)
     print(f"  字符 {len(body)} | 词 {len(w)} | 4-gram 多样性 {diversity(body):.3f}", flush=True)
     print(f"  TAIL: {tail[:160]}", flush=True)
