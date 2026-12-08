@@ -15,12 +15,9 @@ env["GGML_CUDA_DISABLE_GRAPHS"] = "1"
 PROMPT = "Write_a_short_story_about_a_lighthouse_keeper"
 
 CASES = [
-    (2, 0),   # 基线：阈值模式
-    (4, 2),
-    (4, 4),
-    (8, 4),
     (8, 8),
-    (16, 8),
+    (16, 16),
+    (32, 32),
 ]
 
 
