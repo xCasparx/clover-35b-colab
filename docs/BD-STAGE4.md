@@ -1914,3 +1914,99 @@ KV cache 里**未初始化**的区间，配合 -inf mask 理论上结果正确�
 - Colab 上 llama.cpp 源码在 `/tmp/src`，版本固定 `4838ffb`
 - 本机 `llamasrc/` 是**不同版本**，读代码时别搞混（这次栽在这上面）
 - 重编用 `bench/rebuild_llama.py`（约 15~25 分钟）
+
+## 阶段 6：kernel 清单（2026-12-08）
+
+### 之前算错了：不是 293 次 launch，是 5720 次
+
+用 `nsys` 数 decode 阶段的 kernel（16 token / 10 步）：
+
+```
+总 kernel 次数 57196 / 10 步 = 5720 次/步
+```
+
+之前那个「293 次/步」是把 18773 次除以 64 token 得来的 —— **除错了**（应该除以步数，不是 token 数）。
+
+### 清单（按次数排序）
+
+| 次数/步 | 占比 | avg μs | kernel |
+| ---: | ---: | ---: | --- |
+| 689.4 | 12% | 2.2 | `quantize_q8_1`（激活量化，MMVQ 需要） |
+| 559.7 | 10% | 2.2 | `cpy_scalar_contiguous<float, bf16>` |
+| 512.7 | 9% | 2.2 | `cpy_scalar_contiguous<bf16, float>` |
+| 432.0 | 7.6% | 16.0 | `mul_mat_vec_q`（真正的矩阵乘） |
+| 284.7 | 5% | 2.7 | `k_bin_bcast<add>`（残差） |
+| 265.8 | 4.6% | 2.7 | `reduce_rows_f32` |
+| 247.8 | 4.3% | 2.8 | `cpy_scalar<bf16, float>` |
+| 208.8 | 3.7% | 2.3 | `k_bin_bcast<mul>` |
+| 189.9 | 3.3% | 2.3 | `k_bin_bcast<sub>` |
+| 176.4 | 3.1% | 2.4 | `unary_gated_op_kernel<ggml_silu>` |
+| 153.7 | 2.7% | 3.7 | `mul_mat_vec_f` |
+| 136.5 | 2.4% | 3.0 | `k_get_rows_float` |
+| 132.9 | 2.3% | 1.7 | `unary_op_kernel<ggml_sigmoid>` |
+| 132.9 | 2.3% | 1.7 | `k_set_rows<float>` |
+| 126.8 | 2.2% | 9.0 | `mul_mat_vec_f`（另一形状） |
+| 114.8 | 2% | 1.7 | `scale_f32` |
+| 114.8 | 2% | 1.7 | `unary_op_kernel<ggml_sqrt>` |
+| 75.9 | 1.3% | 4.2 | `moe_weighted_reduction_f32` |
+| 75.9 | 1.3% | 1.9 | `soft_max_f32` |
+| 75.9 | 1.3% | 1.8 | `clamp_f32` |
+| 64.8 | 1.1% | 8.0 | `mul_mat_vec_q_moe` |
+| 57.0 | 1% | 2.7 | `concat_non_cont` |
+
+**按类别汇总：**
+
+| 类别 | 次/步 | 占比 |
+| --- | ---: | ---: |
+| **dtype 转换（cpy 系列）** | **1320** | **23%** |
+| 逐元素（bin_bcast + unary + scale + clamp） | 1222 | 21% |
+| 量化（quantize_q8_1） | 689 | 12% |
+| 真正的矩阵乘（mul_mat_vec_*） | 777 | 14% |
+| 归约 / softmax / 路由 | 700 | 12% |
+| get_rows / set_rows / concat | 326 | 6% |
+
+**44% 的 launch 是微小的逐元素运算（1.7~2.8 μs），矩阵乘只占 14%。**
+
+### cpy 从哪来：GDN 的 conv 状态
+
+`GGML_SCHED_DEBUG=2` 看到的 CPY 节点全在 delta-net 的状态上：
+
+```
+node # 21: (CPY): cache_r_10 (view) | conv_input-0 (96K)
+node # 24: (CPY): conv_input-0 (96K) | conv_input-0 (127K)
+node # 27: (CPY): cache_r_10 (96K) | cache_r_10 (96K)
+node # 42: (CPY): conv_output_silu-0 (32K)
+node # 75/76: (CPY): attn_output-0 (16K)
+```
+
+`cache_r_10` = 卷积历史窗口，`conv_input-0` = 卷积输入。
+
+### 试过：`--rs-seq 0`（去掉 conv 窗口的循环搬移）→ 慢 4.4 倍
+
+```cpp
+// src/models/delta-net-base.cpp:493
+if (cparams.n_rs_seq == 0) { ggml_cpy(...); }        // 1 次/层
+else { const int64_t K = n_rs_seq + 1; for (t=1..K) ggml_cpy(...); }   // K 次/层
+```
+
+`bd.cpp` 设的是 `n_rs_seq = block + 1 = 3`，即 4 次/层 × 40 层 = **160 次/步**。
+
+| 配置 | tok/s | 说明 |
+| --- | ---: | --- |
+| `--rs-seq 3`（默认） | **24.48** | 正常 |
+| `--rs-seq 0` | **5.54** | **慢 4.4×** —— state save/restore 失效，退回全量重编 |
+
+**结论：这个机制是必需的，不能关。** 而且它只贡献 160/1320 次 cpy，
+**剩下 1160 次来自 GDN 的其他状态拷贝** —— 那是实现本身的开销。
+
+### 所以下一步是什么
+
+**减 launch 只有一条路：把逐元素运算融进相邻的矩阵乘。**
+但 44% 的逐元素里，大部分是 **GDN 的门控计算**（silu/sigmoid/sqrt/scale/clamp），
+它们不接在矩阵乘后面，**融合的收益比想象的小**。
+
+**真正的大头（cpy 1320 + 量化 689）都不是融合能解决的**：
+- cpy 是 GDN 状态管理，要改成环形缓冲区（重写 `ssm-conv.cu`）
+- quantize_q8_1 是 MMVQ 的固有步骤
+
+**诚实的结论：在不动 llama.cpp 的 GDN 实现的前提下，24.9 tok/s 接近上限。**
