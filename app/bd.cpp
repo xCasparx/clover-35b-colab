@@ -47,6 +47,7 @@ static int    g_logit_k    = 0;     // --logit-k 只给前 K 个 pending 位置�
 // 以下三个是实验开关，实测无效（详见 docs/BD-STAGE4.md），保留以便复现：
 static int    g_adaptive   = 0;
 static int    g_rep_guard  = 0;
+static int    g_rs_seq_override = -1;  // --rs-seq N 覆盖 n_rs_seq（-1 = 用 block+1）
 static int    g_logits_all = 1;     // 1 = 始终给所有位置算 logits（out_ids 恒定 -> CUDA Graph 可复用）     // --rep-guard K 检测尾部周期重复，回滚重试
 static int    g_commit_at  = -1;
 static float  g_floor_conf = 0.f;   // --floor 单点置信度下限（测过：到 0.45 都拦不住重复）
@@ -125,7 +126,10 @@ static bool init(Engine & E, const std::string & path, int ngl, int n_ctx, int b
     cp.n_ubatch = std::max(block, 256);
     cp.no_perf  = true;
     // n_rs_seq 必须覆盖块内并发位置；设成 1 会让 state save/restore 失败并降级到 replay（实测 13 -> 2.6 tok/s）
-    cp.n_rs_seq = (uint32_t) (block + 1);
+    // n_rs_seq 非零时，delta-net 每层要做 (n_rs_seq+1) 次 cpy 搬移 conv 历史窗口
+    // （src/models/delta-net-base.cpp:493 的循环）。block=2 时是 4 次/层 × 40 层 = 160 次/步。
+    // 我们的回滚用自己的 snapshot（llama_state_seq_get_data），理论上不需要它 —— 用 --rs-seq 0 验证。
+    cp.n_rs_seq = (uint32_t) (g_rs_seq_override >= 0 ? g_rs_seq_override : block + 1);
     E.ctx = llama_init_from_model(E.model, cp);
     if (!E.ctx) return false;
 
@@ -599,6 +603,7 @@ int main(int argc, char ** argv) {
         else if (a == "--adaptive") g_adaptive = std::stoi(next());
         else if (a == "--rep-guard") g_rep_guard = std::stoi(next());
         else if (a == "--logits-all") g_logits_all = std::stoi(next());
+        else if (a == "--rs-seq") g_rs_seq_override = std::stoi(next());
         else if (a == "--commit-at") g_commit_at = std::stoi(next());
         else if (a == "--floor") g_floor_conf = std::stof(next());
         else if (a == "--replay") replay = true;
