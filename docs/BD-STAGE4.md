@@ -2164,3 +2164,84 @@ llama.cpp 在 `cur = cur + ffnn_out` 这类地方发现类型不一致，就插�
 
 Colab 的输出要用**最左侧白色区域**滚动（不是灰色侧栏、不是右侧面板、不是单元格内部）。
 这一晚因为滚错位置，多次误以为「没有输出」。
+
+## 阶段 7：查证 —— 为什么 BD 赢不了 AR（含文献与源码）
+
+### 源码里的三个关键事实
+
+**1. 模型的 BD 机制依赖 `width = ubatch.n_seq_tokens`**
+
+```cpp
+// src/models/clover-moe.cpp:149
+const int64_t width = ubatch.n_seq_tokens;
+// :185-187
+scores = ggml_mul(ctx0, scores, ssm_bd_logit_scale);
+history_bias = ssm_bd_history_b + ssm_bd_history * log(float(width) / 32.0f);
+```
+
+**「历史偏置」随 batch 的 token 数变化**（32 是训练参考值）。
+喂 2 个 token 时是 `log(2/32) = -2.77`，喂 32 个时是 0。
+**这是模型的既有设计（按块大小自适应），不是 bug。**
+
+**2. 官方实现的默认是「全序列解码 + 128 步」**
+
+```cpp
+// common/common.h:416
+int32_t steps = 128;
+int32_t algorithm = 4;   // CONFIDENCE_BASED
+int32_t block_length = 0;
+```
+
+```cpp
+// examples/diffusion/diffusion.cpp:206
+for (int32_t i = 0; i < params.max_length; i++)   // 每步解码整个序列
+    batch.add(output_tokens[i], i, 0, true);
+```
+
+**官方是 O(n²) 的质量参考，本身比 AR 慢得多。它没有在追求速度。**
+
+**3. 官方参数里有 `alg_temp` / `add_gumbel_noise`**
+
+### 实测：温度采样让情况更糟
+
+```
+block= 8 steps= 8 temp=0.7 | 30.09 tok/s | 多样性 0.000   （temp=0 时是 1.000）
+block=16 steps= 8 temp=0.7 | 28.11 tok/s | 多样性 1.000   （但输出是 "1:1 isolation vs connection human2"，不是人话）
+```
+
+**贪心不是重复的根因；加采样只是把重复换成了噪声。**
+
+### 文献确认：并行解码的退化是固有的
+
+**"Don't Commit Alone: Joint Token Commitment in Diffusion Language Models"**（2026）
+与 **arXiv 2609.37391**（几何感知软 Token）指出：
+
+> dLLMs commit multiple tokens per denoising step by decoding each selected position
+> **independently from a shared context**. They can generate individually plausible but
+> **mutually inconsistent** tokens.
+
+> 该方法**不改变**「选哪些 token 一起提交」的规则，只改善提交前的预测分布；
+> 因此它**缓解但不能消除**并行解码的固有退化。
+
+**他们的数据也印证**（LLaDA-2.0-mini / GSM8K）：
+
+| 每步提交 | 准确率 |
+| ---: | ---: |
+| 4 | 83.09 |
+| 8 | 49.81 |
+
+**每步提交数翻倍，准确率掉 40%。** 与我的实测（2 → 崩）一致。
+
+### 最终结论
+
+**BD 在这个模型上赢不了 AR，原因是结构性的：**
+
+| | forward/token | 每次前向的 token 数 |
+| --- | ---: | ---: |
+| AR | 1 | 1 |
+| BD（1 token/步，质量可保） | ≈1 | **N ≥ 2（更贵）** |
+| BD（N token/步，速度够） | <1 | N，但**质量崩** |
+
+**要赢 AR 必须「一次前向定稿 ≥2 个 token」，而这正是文献和实测都证明会崩的操作。**
+
+**这不是实现问题，是扩散语言模型并行解码的固有代价。**
