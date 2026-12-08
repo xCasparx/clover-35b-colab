@@ -2103,3 +2103,55 @@ GGML_ASSERT(out->type == GGML_TYPE_F32);
 4. **空白输出 ≠ 程序没跑** —— 先分清是「没执行」还是「执行了但被过滤」
 
 **这一晚因为这个误判浪费了大约 30 分钟。**
+
+## 阶段 6：CPY 直方图（决定性数据）
+
+`bench/cpy_hist.py`（`GGML_SCHED_DEBUG=2` + 正则统计 CPY 目标）：
+
+```
+720  ffnn_moe_out      <- MoE 输出
+720  attn_residual     <- 注意力残差
+702  _out
+540  attn_out
+360  ffnn_out
+270  conv_output_silu
+180  attn_pregate
+ 90  out / Kcur / attn_gated
+ 45  cache_r_10        <- 卷积历史窗口（最小！）
+ 45  cache_r_11
+```
+
+### 结论：环形缓冲区只值 2%
+
+| 目标 | 次数 | 占比 |
+| --- | ---: | ---: |
+| **残差流输出**（ffnn_moe_out / attn_residual / attn_out / ffnn_out） | **2340** | **~58%** |
+| 卷积输出 / 门控（conv_output_silu / attn_pregate / attn_gated） | 540 | 13% |
+| **卷积历史窗口（cache_r_10/11）** | **90** | **2%** |
+
+**用户原本要求重写的就是最后那 2%。不做。**
+
+### 真正的根因：残差流的 dtype 不匹配
+
+`ffnn_moe_out`、`attn_residual`、`attn_out`、`ffnn_out` 都是**块输出**，
+它们被 CPY 说明：**MoE / attention 的输出类型 ≠ 残差流的类型**。
+
+llama.cpp 在 `cur = cur + ffnn_out` 这类地方发现类型不一致，就插一个 cast。
+每个块 2 次（attn 一次、ffn 一次）× 40 层 = 80 次/步 —— 和 720 这个量级吻合
+（-n 4 的累计）。
+
+### 修法（如果要做）
+
+让 `mul_mat_id` / attention 的输出直接是残差流的类型，而不是先出 bf16 再转。
+入口在 `src/llama-graph.cpp` 的 `build_ffn` / `build_attn` 里构造输出张量的那几行，
+以及 `ggml-cuda` 对应 kernel 的 `dst->type` 处理。
+
+**预期**：去掉 ~58% 的 CPY。但 CPY 只占全部 launch 的 23%，
+所以**上限约 13% 的 launch 减少**，实际可能更少（GPU 侧本来就快）。
+
+**这仍然比环形缓冲区的 2% 值得，但远不是「翻倍」级别的改动。**
+
+### 环境备忘（滚动）
+
+Colab 的输出要用**最左侧白色区域**滚动（不是灰色侧栏、不是右侧面板、不是单元格内部）。
+这一晚因为滚错位置，多次误以为「没有输出」。
