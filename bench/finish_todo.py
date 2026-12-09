@@ -40,10 +40,10 @@ if os.path.exists(BD):
     print(f"bd: {sz/1024:.0f} KB", flush=True)
 
 CASES = [
-    ("b16 s1", ["--block", "16", "--steps", "1"]),
-    ("b24 s1", ["--block", "24", "--steps", "1"]),
-    ("b32 s1", ["--block", "32", "--steps", "1"]),
-    ("b32 s2", ["--block", "32", "--steps", "2"]),
+    ("b4 s2d2", ["--block", "4", "--s2d2"]),
+    ("b8 s2d2", ["--block", "8", "--s2d2"]),
+    ("b16 s2d2", ["--block", "16", "--s2d2"]),
+    ("b16 s2d2 ds3", ["--block", "16", "--s2d2", "--draft-steps", "3"]),
 ]
 
 for label, args in CASES:
