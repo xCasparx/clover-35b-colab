@@ -2430,3 +2430,56 @@ pen=2.0 时是 39.41 tok/s，但输出仍是 `perhaps perhaps`。
 - **执行**：`Ctrl+Enter`；中断：`Ctrl+M` 然后 `I`
 - **运行时状态**：看右下角「T4 (Python 3)」和「已連結」
 - **不要把 token 写进仓库文件**：GitHub push protection 会拦（GH013）
+
+---
+
+## 阶段 9（2026-12-09）：单步定稿，24.9 → 27.7 tok/s
+
+### 关键发现：2 token/步 没问题，3 个就崩
+
+昨天判断「≥2 token/步 必崩」，**错了一半**。准确的是：
+
+| block | steps | 每步提交 | tok/s | 尾部输出 | 判定 |
+| ---: | ---: | ---: | ---: | --- | --- |
+| 2 | 阈值 | ~1 | 21.90 | `a constant, hollow note played through the stone throat` | ✓ |
+| **2** | **1** | **2** | **27.66~28.23** | `angry, white-capped fury when storms gusted across the horizon` | **✓ 最优** |
+| 3 | 1 | 3 | 33.83 | `keeper keeper keeper keeper keeper` | ✗ |
+| 4 | 1 | 4 | 40.22 | `A remote isolated isolated isolated2222` | ✗ |
+| 8 | 2 | 4 | 36.92 | `keeper keeper keeper` | ✗ |
+
+**阈值：每步提交 ≤2 个安全，3 个就退化。**
+
+### 质量指标被证伪
+
+`4-gram 多样性` 对**局部重复**不敏感：
+`keeper keeper keeper ... keeper` 在 192 token 里仍能算出 1.000。
+**必须看尾部文本，不能只看指标。** 上面 block=3/4 都报 1.000 但明显是坏的。
+
+### 试过无效的（今天）
+
+| 尝试 | 结果 |
+| --- | --- |
+| `--joint 0.9 / 0.99`（救 block=4） | 25.3 tok/s，0.831，仍退化 |
+| `--rep-pen 1.5 / 2.5` | 36.9 / 30.0，仍退化 |
+| `--temp 0.3 --top-p 0.9`（FLUNG-8B 的采样参数） | 26.3，`swell swell swell` 退化 |
+| `--early-stop 2` | 26.96，质量好但无加速（本来就 1 步） |
+| `--no-refresh`（跳过定稿重编） | **5.88 tok/s，慢 5 倍** |
+
+**`--no-refresh` 慢的原因**：跳过 refresh 后 `state_clean` 失效，
+下一块退回全量重编。refresh 是快路径的必需品。
+
+### FLUNG-8B 的参考价值（有限）
+
+BFL 的语言 flow 模型，每前向 4.8 token。但它是**连续 flow matching**，
+不是离散扩散 —— 没有「同时提交的 token 互相矛盾」的问题。
+它的两个技巧在我们这里都无效：early-stop（我们本来就 1 步）、temp 0.3 + top-p 0.9（更差）。
+
+**唯一可借鉴的是思路：单步提交多个 token 是可行的，上限由模型决定。**
+
+### 当前最优配置
+
+```bash
+bd -m clover.gguf -ngl 99 -c 4096 --snapshot --block 2 --steps 1
+```
+
+**27.7 tok/s，质量实测连贯。相对昨天 24.9 是 +11%，相对 AR（39）是 0.71×。**
