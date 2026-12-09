@@ -197,3 +197,66 @@ bd -m clover.gguf -ngl 99 -c 4096 --snapshot --block 16 --preview
 注意：验证器保证「接受的 token 等于 AR 会生成的 token」，
 但 AR 本身在长序列末尾也可能进入循环 —— 所以这是**模型**的长程问题，
 不是解码器的问题（同样的提示用纯 AR 跑到 512 token 也会有类似倾向）。
+
+---
+
+## 九、重要更正（2026-12-10 00:55）：s2d2 的「质量保证」是假的
+
+### 发现：验证器的 logits 索引错误（已修）
+
+```cpp
+if (use_snap) decode_block(..., false, ...);   // with_prefix=false -> logits 在 batch 索引 0..N-1
+else          decode_block(..., true,  ...);   // with_prefix=true  -> logits 在 seq.size()..seq.size()+N-1
+...
+llama_get_logits_ith(ctx, seq.size() + i);     // ← 快照路径下越界 -> NULL
+```
+
+`if (!lg) continue;` 把 NULL 静默跳过 → 没有任何比较 → `accept` 永远是 `E.block`。
+
+**所以 s2d2 从实现到现在，验证器一次都没真正跑过 —— 它一直在无条件下接受整块草稿。**
+
+### 证据
+
+同一个提示、512 token：
+
+| 配置 | tok/s | 词数 | 尾部 |
+| --- | ---: | ---: | --- |
+| AR 基线 b2 | 21.97 | 412 | `Hashable? Not hashable (unless empty)` 连贯 |
+| b16 pv s2d2（修前） | 35.33 | 77 | `list6 append6 extend7 insert8` 乱码 |
+
+**如果验证器在工作，s2d2 的输出应该等于 AR。但差了 5 倍词数 —— 说明它在接受垃圾。**
+
+### 修复后反而更糟
+
+| 配置 | tok/s | 词数 | 输出 |
+| --- | ---: | ---: | --- |
+| b16 pv s2d2（修后） | 35.33 | 518 | `[ ( ) [ ( ) [ ( ) ...` 最长连续重复 **508** |
+| b2 因果 s2d2 | 5.44 | 3 | `List mutable tuple` 后停止 |
+| b8 因果 s2d2 | 1.83 | 5 | `Python List tuple; vs mutable` 后停止 |
+
+**三个现象：**
+1. preview + s2d2 → 草稿本身是垃圾，而 AR 在同样上下文下也同意它（所以验证器放行）
+2. 因果 + s2d2 → 严格截断到 1 个 token/块，速度掉到 5.44
+3. 而且只生成 3~5 个词就停（疑似误判 EOG）
+
+**结论：s2d2 需要重新调试，不能作为推荐配置。**
+
+### 更正之前的结论
+
+**阶段 8 里说的「b16 preview + s2d2 = 29.9 tok/s，400 token 无退化」是在验证器失效的情况下测的，
+那个「干净」是运气（草稿恰好没坏），不是保证。已从 README 撤下。**
+
+### 目前唯一可靠的配置
+
+```bash
+--block 2          # 21.97~25.72 tok/s，412 词连贯
+```
+
+**b2 因果是唯一经过 512 token 长测验证的配置。**
+
+### 明天要查的第三件事
+
+**s2d2 修复后的三个异常：**
+1. 为什么因果路径下只生成 3~5 个词就停（查是否误判 EOG，或 `accept` 逻辑把 blk[0] 覆盖成了 EOG）
+2. 为什么 preview 路径的草稿会污染上下文（AR 也同意垃圾 → 说明状态已被污染）
+3. 验证器的 decode 是否真的从干净状态开始（`seq_rm` + `restore` 的顺序）
