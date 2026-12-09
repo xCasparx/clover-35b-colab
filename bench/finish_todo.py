@@ -15,7 +15,7 @@ URL = ("https://github.com/xCasparx/clover-35b-colab/releases/download/"
        "bin-2026-12-09/bd")
 B = "/content/cs2/build/bin"
 LD = f"{B}:/usr/local/cuda-13.0/compat"
-PROMPT = "Write_a_short_story_about_a_lighthouse_keeper"
+PROMPT = "def_quicksort(arr):\n    \"\"\"Sort_a_list_in_place_using_quicksort.\"\"\"\n"
 
 env = dict(os.environ)
 env["LD_LIBRARY_PATH"] = LD
@@ -40,10 +40,10 @@ if os.path.exists(BD):
     print(f"bd: {sz/1024:.0f} KB", flush=True)
 
 CASES = [
-    ("官方默认 b32 阈值", ["--block", "32"]),
-    ("b16 阈值", ["--block", "16"]),
-    ("b8 阈值", ["--block", "8"]),
-    ("我的最优 b2s1", ["--block", "2", "--steps", "1"]),
+    ("code 官方 b32", ["--block", "32"]),
+    ("code b16", ["--block", "16"]),
+    ("code b8", ["--block", "8"]),
+    ("code b2s1", ["--block", "2", "--steps", "1"]),
 ]
 
 for label, args in CASES:
