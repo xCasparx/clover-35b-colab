@@ -2668,3 +2668,72 @@ BD 的真实成本结构：
 
 **要突破，必须让「块内 token 互相可见」或「状态不需要刷新」——
 两者都需要改模型训练方式，不是推理端能解决的。**
+
+---
+
+## 阶段 12：外部数据对上了 —— T4 是瓶颈，不是模型
+
+### 三条外部事实
+
+**1. DiffuSpace 官方：Clover 内部测试 680 tok/s；RTX 5070 Ti（16GB 消费卡）上
+MATH-500 达 101.8 tok/s，对照 AR 模型 48.5 tok/s —— 即 AR 的 2.1 倍。**
+
+**2. Fast-dLLM（NVIDIA/港大/MIT，ICLR 2026）的结论：**
+
+> We identify the root cause of generation quality degradation in parallel decoding
+> as the disruption of token dependencies under the **conditional independence assumption**.
+> To address this, we propose a **confidence-aware parallel decoding** strategy.
+
+**和我推导的机制完全一致**（块内 token 互相看不见）。他们的解法就是置信度阈值 —— 我们已经有了。
+
+**3. 他们的加速倍数是对「全序列解码」的基线算的**（2-3.6x KV cache，4-6x 并行解码），
+而我们的基线已经是增量解码，那部分收益早就拿到了。
+
+### 关键：T4 是 launch-bound
+
+**实测：decode 一次 = 5720 次 kernel launch。**
+
+| | 每次前向 | 其中 launch | 其中 GPU |
+| --- | ---: | ---: | ---: |
+| 1 token | 33.2 ms | ~26 ms | ~7 ms |
+| 2 token | 43.8 ms | ~26 ms | ~18 ms |
+
+**T4 上每次 launch 约 4.5μs，5720 × 4.5μs ≈ 26ms —— 正好是 AR 每 token 的耗时。**
+
+**所以 T4 上一切都被 launch 开销主导。**
+
+### 这解释了全部矛盾
+
+| 平台 | 每 token 的 launch 数 | 结果 |
+| --- | ---: | --- |
+| **T4（我们）** | AR 5720；BD 11440（含 refresh） | **BD 慢 1.4 倍** |
+| **5070 Ti（官方）** | launch 更便宜，GPU 快 5-10 倍 | **BD 快 2.1 倍** |
+
+**BD 每 token 要做 2 次前向（去噪 + 刷新），所以 launch 数是 AR 的 2 倍。
+在 launch 主导的 T4 上，这个 2 倍直接变成劣势；
+在 GPU 主导的新卡上，2 倍 launch 换来的是并行产出，就变成优势。**
+
+### 大块测试的补充（训练分布是 32）
+
+`log(width/32)` 里的 32 说明模型按 **32 token 的块**训练。但实测：
+
+| 配置 | tok/s | 输出 |
+| --- | ---: | --- |
+| b16 一次定稿 | 91.53 | `keeper keeper keeper` |
+| b24 一次定稿 | 92.94 | `keeper keeper keeper` |
+| b32 一次定稿 | 90.68 | `keeper keeper keeper` |
+
+**即使在训练分布内，一次定稿 16/24/32 个也是退化。**
+
+**说明模型的并行能力远小于块大小 —— 它虽然按 32 token 的块训练，
+但实际能可靠并行的只有 2 个左右。**
+
+### 最终结论（含硬件维度）
+
+**在 T4 上，BD 的最优是 27 tok/s（质量 1.000），AR 是 39。BD 输在 launch 开销。**
+
+**换到 launch 便宜、GPU 更强的新卡（如 L4 / A100 / 5070 Ti），
+BD 的并行优势才会显现 —— 官方在 5070 Ti 上是 2.1 倍。**
+
+**所以在 T4 上继续优化 BD 的性价比很低：瓶颈不在算法，在这块卡。
+如果目标是「BD 超过 AR」，第一步应该是换卡，不是改代码。**
