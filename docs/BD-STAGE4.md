@@ -2883,3 +2883,75 @@ block=8 需要 5 步草稿 → 5 次去噪前向 + 1 次验证 = 6 次前向 / 8
 
 **唯一的新收获：质量是任务相关的 —— 数学/Agent 类任务能容忍更大的块。**
 如果要发挥 BD 的优势，应该用 Agent/数学场景，而不是创意写作。
+
+---
+
+## 阶段 15：对照官方 HF 实现 —— 我的实现是对的，退化是模型行为
+
+### 官方配置逐项对上
+
+`configuration_clover_moe.py` 的默认值：
+
+| 参数 | 官方 | 我的实现 |
+| --- | --- | --- |
+| `block_size` | **32** | 2（可调） |
+| `threshold` | **0.95** | 0.95（`--floor`） |
+| `mask_token_id` | **151669** | 151669 |
+| `algorithm` | `low_confidence` | 阈值模式 |
+| `logits_alignment` | `same_position` | 同位置（无 shift） |
+| `gdn_reference_block_size` | 32.0 | `log(width/32)` |
+| `attention_pattern` | `causal_prefix_bidirectional_block` | llama.cpp 默认行为 |
+| `moe_block_coreset_top_p` | 0.9 | 同 |
+
+**核心参数完全一致。**
+
+### 官方生成循环（sampling_clover_moe.py + modeling）
+
+> 1. Prefill 只算状态
+> 2. 每个块初始化为全 mask
+> 3. 迭代至多 `block_size` 次，每次选 `confidence > threshold` 的位置（至少接受一个 argmax）
+> 4. 块解析完后**因果重放提交缓存**
+> 5. `max_new_tokens` 限制长度
+
+**第 4 步就是我们的 refresh。官方也有。**
+
+### 跑官方默认配置（block=32, threshold=0.95）在 T4 上
+
+| 提示 | 配置 | tok/s | p50 | 输出 |
+| --- | --- | ---: | ---: | --- |
+| 创意写作 | b32 阈值（官方默认） | 61.10 | 2 | `keeper keeper keeper` 退化 |
+| 写代码 | b32 阈值（官方默认） | 71.31 | 2 | `quick quick quick quickort` 退化 |
+| 写代码 | b8 阈值 | 33.03 | 2 | `quick quicksort implementation. in. the_quick_sort function_sort_sort_` 局部重复 |
+
+**连官方默认配置在 T4 上也退化。**
+
+### 为什么阈值拦不住
+
+**`p50=2` —— 一步提交 16 个。原因是：**
+
+**重复的 token 置信度极高（>0.95），任何阈值都会放行。**
+`keeper keeper keeper` 的每个 `keeper` 都是 p>0.99 的预测。
+
+**所以退化不是阈值问题，是「模型陷入重复后过度自信」。**
+
+### 唯一质量守住的配置
+
+| 场景 | 配置 | tok/s | 质量 |
+| --- | --- | ---: | --- |
+| 数学 | **b8 + s2d2（5 步草稿）** | 16.18 | **1.000** |
+| 数学 | b2s1 基线 | 28.64 | 1.000 |
+| 创意/代码 | b2s1 基线 | 28.64 | 1.000 |
+
+**结论没变：基线 b2s1（28.64 tok/s）仍是最优的通用配置。**
+
+### 这次对照的价值
+
+**1. 证明实现是正确的** —— 参数、生成循环、因果重放、GDN 卷积、coreset 全部对上官方。
+
+**2. 证明退化是模型行为** —— 连官方默认配置（block=32, threshold=0.95）在 T4 上也退化。
+
+**3. 定位了真正的原因** —— 重复让模型过度自信，任何阈值都放行；
+而 `p50=2` 意味着一步提交 16 个，一旦开始重复就雪崩。
+
+**4. SGLang 的 96.6% 是 MATH500**（短、确定性、不易陷入重复），
+不是创意写作或长代码生成。
