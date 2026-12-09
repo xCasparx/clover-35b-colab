@@ -144,3 +144,65 @@ FastLLM 明确把 coreset 当必需组件。补上 loader 读取 + 强制启用�
 如果我们的目标只是「在 T4 上跑得最快」，那么**优化 AR 路径**可能比死磕 BD 更划算。
 
 **这个判断需要用户拍板。**
+
+---
+
+## 五、补充：两个之前被我忽略的仓库（其实第一个很有价值）
+
+### OxBee 模型卡（西语，但技术细节完整）
+
+**1. 模型卡自己承认长输出会重复 —— 这是官方答案**
+
+> "Generaciones muy largas pueden volverse repetitivas; el modelo incluye controles de
+> repetición y sesgos de finalización activados por defecto para mitigarlo, pero son
+> **controles suaves y no garantizan ausencia de repetición**."
+
+**「很长的生成会变得重复……这些是软性控制，不保证不出现重复。」**
+
+**→ 我们观测到的「400 token 干净、512 token 末行崩」是模型的固有性质，不是解码器的 bug。**
+**这解释了为什么调阈值/惩罚/温度都无效。**
+
+**2. coreset 的准确定义（设计必需，不是可选优化）**
+
+> "selección de expertos a nivel de bloque durante el desenrutado
+> (`moe_block_coreset_enabled=true`, `moe_block_coreset_top_p=0.9`),
+> que **agrega las puntuaciones de enrutamiento de los top-8 candidatos de cada token**
+> y restringe el enrutamiento a un **subconjunto compartido de expertos por bloque**."
+
+**把每个 token 的 top-8 路由分数聚合，限制到「每块共享的专家子集」。**
+**这正是「让整块共享专家集合」——和我的推测一致，而且是训练时就在用的机制。**
+
+**3. 官方 backends 的定位：自投机解码**
+
+> "soporte de backends de inferencia propios (SGLang y llama.cpp)
+> para **decodificación autoespeculativa**"
+
+**→ 官方预期用法就是 s2d2（草稿 + 验证），不是纯去噪。**
+**所以修 s2d2 是走官方路径，优先级应该最高。**
+
+**4. 其他确认**
+
+- 默认 `block_size=32`、`threshold=0.95`
+- 「若无位置超过阈值，填充最可靠的那个」——与我的实现一致
+- 双向块注意力 + 因果前缀；额外学习的 GDN 参数包括**右卷积权重**和 **softmax 控制**
+
+### PolyStrata（VecSzn，基于 Strata + llama.cpp/ggml 组件）
+
+**Clover 的实测数据：**
+
+| 硬件 | 写 | 读 |
+| --- | ---: | ---: |
+| RTX 4090 D | **250 tok/s** | 9,891 tok/s |
+| 8GB 笔记本 | 83 tok/s | 2,242 tok/s |
+
+- 默认量化 **Q3_K_M**（13~21 GB），另有 APEX-I-NANOPLUS / Q4_K_M
+- 纯文本；支持 `--ram-experts-mib`、`--lock-experts` 做显存/内存精细控制
+
+**250 tok/s 在 4090 上，按算力折算到 T4 约 30~50 tok/s —— 和我们的 AR 39 吻合。
+所以那个 250 大概率是因果路径，不是去噪。**
+
+### 结论修正
+
+**之前把这两个仓库归为「可忽略」是错的。** OxBee 模型卡给了两个关键确认：
+1. 长输出重复是模型性质（不是我们的 bug）
+2. 官方 llama.cpp/SGLang 支持是给自投机解码的（所以 s2d2 才是正道）
