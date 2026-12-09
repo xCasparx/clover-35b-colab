@@ -206,3 +206,110 @@ FastLLM 明确把 coreset 当必需组件。补上 loader 读取 + 强制启用�
 **之前把这两个仓库归为「可忽略」是错的。** OxBee 模型卡给了两个关键确认：
 1. 长输出重复是模型性质（不是我们的 bug）
 2. 官方 llama.cpp/SGLang 支持是给自投机解码的（所以 s2d2 才是正道）
+
+---
+
+## 六、FastLLM 源码（最重要的技术参考）
+
+文件：`src/models/clover_generation.cpp`、`include/models/clover_sampling.h`
+
+### 自投机的一步（`Step`）
+
+```cpp
+int width = o.width;                       // 默认 16
+while (width > capacity - position) width /= 2;
+
+std::vector<int> candidates(width, maskToken);
+candidates[0] = r.bonus;                   // ← 第 0 位是上一步的 bonus，不是 mask！
+
+if (width > 1) {
+    ForwardLogits(candidates, kv, /*preview=*/true, logits);   // 预览：不提交状态
+    r.Penalize(...);
+    auto stats = r.Summarize(...);
+    for (int i = 1; i < width; ++i) candidates[i] = stats[i].token;  // 填候选
+}
+ForwardLogits(candidates, kv, /*preview=*/false, logits, false, &r.snapshots); // 验证：写 KV + 每位置快照
+return r.Accept(*this, ctx, logits, candidates);
+```
+
+**关键：只有 2 次前向。验证前向同时完成「写真实状态」和「逐位置快照」，
+没有我们这种额外的 refresh 前向。**
+
+### 接受 + bonus + 回滚
+
+```cpp
+int accepted = Accepted(candidates, stats.data());
+bonus = Sample(m, ctx, logits, accepted, stats[accepted].token);  // 从被拒位置采一个 token
+m.RestorePrefix(ctx.pastKeyValues, snapshots, accepted + 1);      // 只保留 accepted+1 个位置
+return AcceptedOutput(candidates, accepted);   // 返回 candidates[1..accepted] + bonus
+```
+
+**两个我们没做的关键设计：**
+
+**1. `candidates[0] = bonus`**
+上一轮被拒位置采样的 token，作为下一轮块的第 0 位。
+**块不是全 mask，而是 [bonus, M, M, ...] —— 已经有一个真实 token 打底。**
+我们每块都是全 mask，这是差异。
+
+**2. 被拒的 token 不浪费**
+从被拒位置（第 `accepted` 行）采样一个 token 作为 bonus，
+下一轮直接用它开头。**每个前向产出的信息都被利用了。**
+
+### 接受规则（`Accepted`）
+
+```cpp
+int accepted = 0;
+while (accepted + 1 < (int)candidates.size()) {
+    const auto &s = stats[accepted];
+    bool accept = options.exact ? candidates[accepted + 1] == s.token :
+        s.probability > 0.f &&
+        s.probability >= std::min(options.acceptRatio,          // 1.0
+                                  options.acceptDelta * std::exp(-s.entropy));  // 0.6 * e^(-H)
+    if (!accept) break;
+    ++accepted;
+}
+```
+
+**默认参数（`CloverOptions`）：**
+
+```cpp
+bool   speculative  = false;
+int    width        = 32;      // 低置信度模式
+float  threshold    = 0.95f;
+bool   exact        = false;
+float  acceptRatio  = 1.f;
+float  acceptDelta  = 0.6f;
+float  presence     = 0.9f;
+float  frequency    = 0.f;
+float  lengthPenalty = 10.f;   // 长度惩罚（8192 起，窗口 8192）
+float  thinkBias     = 10.f;   // 思考结束偏置（4096 起，窗口 4096）
+```
+
+**注意：`probability >= min(1.0, 0.6 * exp(-entropy))` —— 熵越高阈值越低（越宽松）。
+这不是保持分布的 rejection sampling，是官方的阈值近似。**
+
+### 低置信度模式（`--speculative_algorithm off`）
+
+```cpp
+if (r.block.empty()) { r.block.assign(o.width, maskToken); r.pending.assign(o.width, true); }
+ForwardLogits(r.block, kv, /*preview=*/true, logits);   // 始终预览，不提交
+for (i) if (r.pending[i] && confidence[i] > o.threshold) { commit; }
+if (!transferred && best >= 0) { commit best; }        // 至少一个
+if (still pending) return {};                          // 没填满，下一步继续
+r.commit.swap(r.block); return r.commit;
+```
+
+**块填满后，下一次调用先把 `r.commit` 前向写入真实状态，再开新块。**
+**所以「提交块的真实状态」是延迟到下一步做的 —— 省掉一次独立前向。**
+
+### 对我们直接有用的四条
+
+| # | FastLLM 的做法 | 我们的现状 | 价值 |
+| --- | --- | --- | --- |
+| 1 | **`candidates[0] = bonus`**（被拒位置采样的 token 打底） | 每块全 mask | **高**：块内已有真实 token，一致性更好 |
+| 2 | **验证前向兼做状态写入 + 逐位置快照，然后 `RestorePrefix(accepted+1)`** | 去噪 + 独立 refresh | **高**：省一次前向 |
+| 3 | **接受规则 `p >= min(1, 0.6·e^(−H))`** | 只有 exact | 中：接受率更高 |
+| 4 | **低置信度模式：提交块的真实状态延迟到下一步** | 立即 refresh | 中：省一次前向 |
+
+**第 1 和第 2 条如果实现，理论上能把「2 次前向/块」压到「2 次前向但产出更多 token」，
+而且块内一致性更好 —— 这可能同时改善速度和长文本质量。**
