@@ -450,14 +450,13 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
             // 根因：重复的 token 置信度极高（p>0.99），阈值拦不住，一步提交十几个 -> 雪崩。
             // 这里不是回滚（--rep-guard 那样），只是降速，让后续步有机会纠正。
             int max_commit = E.block;
-            if (g_rep_throttle && seq.size() >= 9) {
+            if (g_rep_throttle && seq.size() >= 6) {
                 const int n = (int) seq.size();
-                // 检查最后 9 个 token 是否 = [a,b,c][a,b,c][a,b,c]
-                bool rep = true;
-                for (int k = 0; k < 6 && rep; ++k) {
-                    if (seq[n - 1 - k] != seq[n - 7 - k]) rep = false;
-                }
-                if (rep) max_commit = 1;
+                // 周期 1（aa）或周期 2（abab）连续出现 -> 判定重复
+                const bool p1 = seq[n-1] == seq[n-2] && seq[n-2] == seq[n-3];
+                const bool p2 = seq[n-1] == seq[n-3] && seq[n-2] == seq[n-4] &&
+                                seq[n-3] == seq[n-5] && seq[n-4] == seq[n-6];
+                if (p1 || p2) max_commit = 1;
             }
 
             // ── early stop（FLUNG-8B）：argmax 连续 N 步不变 -> 认为已收敛
