@@ -15,7 +15,7 @@ URL = ("https://github.com/xCasparx/clover-35b-colab/releases/download/"
        "bin-2026-12-09/bd")
 B = "/content/cs2/build/bin"
 LD = f"{B}:/usr/local/cuda-13.0/compat"
-PROMPT = "A_train_leaves_at_9_40_and_arrives_at_13_15._How_long_is_the_trip_in_minutes?_Answer:"
+PROMPT = "Write_a_short_story_about_a_lighthouse_keeper"
 
 env = dict(os.environ)
 env["LD_LIBRARY_PATH"] = LD
@@ -40,10 +40,10 @@ if os.path.exists(BD):
     print(f"bd: {sz/1024:.0f} KB", flush=True)
 
 CASES = [
-    ("math b2s1 基线", ["--block", "2", "--steps", "1"]),
-    ("math b8 s2d2", ["--block", "8", "--s2d2"]),
-    ("math b16 s2d2", ["--block", "16", "--s2d2"]),
-    ("math b16 s2d2 ds1", ["--block", "16", "--s2d2", "--draft-steps", "1"]),
+    ("官方默认 b32 阈值", ["--block", "32"]),
+    ("b16 阈值", ["--block", "16"]),
+    ("b8 阈值", ["--block", "8"]),
+    ("我的最优 b2s1", ["--block", "2", "--steps", "1"]),
 ]
 
 for label, args in CASES:
