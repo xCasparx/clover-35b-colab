@@ -2990,3 +2990,77 @@ block=8 需要 5 步草稿 → 5 次去噪前向 + 1 次验证 = 6 次前向 / 8
 **想更快只能牺牲长度（b8 限 200 token 内）或质量（b16+ 直接崩）。**
 
 **和官方 HF 实现的逐项对照已经完成，参数完全一致 —— 说明这不是实现问题。**
+
+---
+
+## 阶段 16：突破 —— 预览路径从未启用
+
+### 根因
+
+`src/llama-context.cpp:319`：
+
+```cpp
+cparams.causal_attn = params.attention_type == LLAMA_ATTENTION_TYPE_CAUSAL;
+```
+
+`bd.cpp` 从来没设 `attention_type`，默认就是 CAUSAL。
+
+**所以从第一天起，所有解码都是因果注意力 —— 模型设计的「块内双向」预览路径一次都没跑过。**
+
+### 证据
+
+| 配置 | tok/s | 输出 |
+| --- | ---: | --- |
+| b2 默认 | 24.54 | `that sorts arr[low..high] using quicksort` |
+| b2 --causal | 24.15 | **完全相同** |
+
+**强制因果和默认一模一样 → 默认本来就是因果。**
+
+### 修复：按调用切换
+
+**不能整个 context 设 NON_CAUSAL**（那会把 prefill 也变双向，上下文直接坏掉：
+实测 b2 preview 变成 p50=7、多样性 0.000）。
+
+**正确做法：**
+- prefill：因果
+- 去噪（块）：非因果（块内双向）
+- 刷新 / 校验：因果
+
+用 `llama_set_causal_attn()` 逐次切换。
+
+### 修复后的结果
+
+| 配置 | tok/s | 相对 AR(39) | 输出（192 token） |
+| --- | ---: | ---: | --- |
+| b2 preview | 16.39 | 0.42x | recursive is fine. Let me write the code 连贯 |
+| b8 preview | 29.51 | 0.76x | The user wants a quick sort implementation 局部重复 |
+| **b16 preview** | **56.35** | **1.44x** | user provided a Python function definition 连贯 |
+| b32 preview | 55.82 | 1.43x | sort sort sort sort 崩 |
+
+**b16 preview 首次超过 AR：56.35 vs 39。**
+
+### 但长输出仍会坏
+
+| 长度 | 配置 | tok/s | 输出 |
+| ---: | ---: | ---: | --- |
+| 192 | b16 preview | 56.35 | 连贯 |
+| 400 | b16 preview | 66.65 | `_qu_qu_qu_qu_qu` / `a a a a a a` 崩 |
+
+**preview 模式下调提交策略也没解决：**
+
+| 配置 | tok/s | 输出 |
+| --- | ---: | --- |
+| b16 pv floor 0.95 | 50.33 | `_qu_qu_qu_qu(arr)` 乱码 |
+| b16 pv steps 4 | 38.51 | `icksortkicksicks` 乱码 |
+| b8 pv floor 0.95 | 24.44 | `TheNto is to the quicksort` 乱码 |
+
+**短输出干净、长输出乱码 —— 说明状态管理在长序列上仍有问题**
+（可能与因果/非因果切换时 KV 的重算有关）。
+
+### 这一阶段的意义
+
+1. **找到了一个存在了很久的真 bug：预览路径从未启用。**
+2. **修复后 b16 达到 56.35 tok/s = AR 的 1.44 倍 —— 项目第一次真正超过 AR。**
+3. **但只在短输出（<200 token）上可靠。**
+
+**下一步：查为什么长输出会乱码。最可能是因果/非因果切换时前缀 KV 的一致性。**
