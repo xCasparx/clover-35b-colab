@@ -40,12 +40,12 @@ if os.path.exists(BD):
     print(f"bd: {sz/1024:.0f} KB", flush=True)
 
 CASES = [
-    ("基线 block=2 阈值", ["--block", "2"]),
     ("block=2 steps=1", ["--block", "2", "--steps", "1"]),
-    ("block=4 joint=0.9", ["--block", "4", "--joint", "0.9"]),
-    ("block=4 joint=0.99", ["--block", "4", "--joint", "0.99"]),
-    ("block=8 rep-pen=1.5", ["--block", "8", "--rep-pen", "1.5"]),
-    ("block=8 rep-pen=2.5", ["--block", "8", "--rep-pen", "2.5"]),
+    ("block=3 steps=1", ["--block", "3", "--steps", "1"]),
+    ("block=4 steps=1", ["--block", "4", "--steps", "1"]),
+    ("b2s1 temp.3 topp.9", ["--block", "2", "--steps", "1", "--temp", "0.3", "--top-p", "0.9"]),
+    ("b2s1 early-stop2", ["--block", "2", "--steps", "1", "--early-stop", "2"]),
+    ("b4s1 temp.3 topp.9", ["--block", "4", "--steps", "1", "--temp", "0.3", "--top-p", "0.9"]),
 ]
 
 for label, args in CASES:
