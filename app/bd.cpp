@@ -556,8 +556,14 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
                 }
             }
             ++total_steps;
+            // 关键：logits 在 batch 里的下标取决于是否带前缀。
+            // 快照路径 with_prefix=false -> 块从 batch 索引 0 开始；
+            // 全量路径 with_prefix=true  -> 块从 seq.size() 开始。
+            // 早先这里固定用 seq.size()+i，快照路径下越界拿到 NULL，
+            // 被 `if (!lg) continue` 静默跳过 -> accept 永远是 E.block（验证器形同虚设）。
+            const int vbase = use_snap ? 0 : (int) seq.size();
             for (int i = 0; i < E.block; ++i) {
-                const float * lg = llama_get_logits_ith(E.ctx, (int) seq.size() + i);
+                const float * lg = llama_get_logits_ith(E.ctx, vbase + i);
                 if (!lg) continue;
                 int best = -1; float bv = -INFINITY;
                 for (int v = 0; v < E.n_vocab; ++v) {
