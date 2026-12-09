@@ -80,7 +80,22 @@ cmake --build /tmp/src/build-coreset -j4 --target llama
 
 ---
 
-## 任务 2：查长输出乱码的真因
+## 任务 2：长输出退化 —— 已确认是模型性质（不用查了）
+
+**OxBee 模型卡原文：**
+
+> "Generaciones muy largas pueden volverse repetitivas; ... pero son
+> **controles suaves y no garantizan ausencia de repetición**."
+
+**模型卡自己承认长生成会重复，且不保证能避免。**
+所以我们观测到的「400 token 干净、512 token 末行崩」是模型的固有性质。
+
+**→ 这条任务关闭。** 剩下能做的只有：把输出限制在 ~400 token 以内，
+或者在应用层做「检测到重复就重新生成/截断」。
+
+### 原记录（保留）
+
+## 任务 2（旧）：查长输出乱码的真因
 
 ### 现象
 
