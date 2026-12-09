@@ -22,8 +22,8 @@ def max_run(w):
     return best
 
 
-for label, args in (("AR基线 b2", ["--block", "2"]),
-                    ("b16 pv s2d2", ["--block", "16", "--preview", "--s2d2"])):
+for label, args in (("b2 因果 s2d2", ["--block", "2", "--s2d2"]),
+                    ("b8 因果 s2d2", ["--block", "8", "--s2d2"])):
     cmd = [BD, "-m", "/content/models/clover.gguf", "-ngl", "99",
            "-c", "4096", "-p", P, "-n", "512", "--snapshot"] + args
     r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=1800)
