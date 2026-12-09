@@ -40,10 +40,10 @@ if os.path.exists(BD):
     print(f"bd: {sz/1024:.0f} KB", flush=True)
 
 CASES = [
-    ("b8 基线", ["--block", "8"]),
-    ("b8 rep-throttle", ["--block", "8", "--rep-throttle"]),
-    ("b16 rep-throttle", ["--block", "16", "--rep-throttle"]),
-    ("b32 rep-throttle", ["--block", "32", "--rep-throttle"]),
+    ("b2 默认", ["--block", "2"]),
+    ("b2 causal", ["--block", "2", "--causal"]),
+    ("b8 causal", ["--block", "8", "--causal"]),
+    ("b32 causal", ["--block", "32", "--causal"]),
 ]
 
 for label, args in CASES:

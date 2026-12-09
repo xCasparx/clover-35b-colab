@@ -48,6 +48,7 @@ static int    g_logit_k    = 0;     // --logit-k 只给前 K 个 pending 位置�
 static int    g_adaptive   = 0;
 static int    g_rep_guard  = 0;
 static float  g_top_p = 1.0f;    // --top-p P：核采样（1.0 = 不限制）
+static int    g_force_causal = 0;  // --causal：强制因果注意力（关闭预览路径的块内双向）
 static int    g_rep_throttle = 0;  // --rep-throttle：检测到重复就本步只提交 1 个
 static int    g_pipeline = 0;   // --pipeline：把上一块的真实 token 一起解码，省掉 refresh
 static int    g_no_refresh = 0;  // --no-refresh：定稿后不重编（KV 里留 mask 的痕迹，实验用）
@@ -140,6 +141,11 @@ static bool init(Engine & E, const std::string & path, int ngl, int n_ctx, int b
     // 我们的回滚用自己的 snapshot（llama_state_seq_get_data），理论上不需要它 —— 用 --rs-seq 0 验证。
     cp.n_rs_seq = (uint32_t) (g_rs_seq_override >= 0 ? g_rs_seq_override : block + 1);
     E.ctx = llama_init_from_model(E.model, cp);
+    // --causal：强制因果注意力。用于验证「块内双向（预览路径）」到底有没有起作用。
+    if (g_force_causal) {
+        llama_set_causal_attn(E.ctx, true);
+        fprintf(stderr, "[bd] forced causal attention\n");
+    }
     if (!E.ctx) return false;
 
     E.mem       = llama_get_memory(E.ctx);
@@ -728,6 +734,7 @@ int main(int argc, char ** argv) {
         else if (a == "--no-refresh") g_no_refresh = 1;
         else if (a == "--pipeline") g_pipeline = 1;
         else if (a == "--rep-throttle") g_rep_throttle = 1;
+        else if (a == "--causal") g_force_causal = 1;
         else if (a == "--commit-at") g_commit_at = std::stoi(next());
         else if (a == "--floor") g_floor_conf = std::stof(next());
         else if (a == "--replay") replay = true;
