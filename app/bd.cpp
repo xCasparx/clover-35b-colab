@@ -48,6 +48,7 @@ static int    g_logit_k    = 0;     // --logit-k 只给前 K 个 pending 位置�
 static int    g_adaptive   = 0;
 static int    g_rep_guard  = 0;
 static float  g_top_p = 1.0f;    // --top-p P：核采样（1.0 = 不限制）
+static bool   g_cur_causal = true;   // 当前上下文的注意力是否因果
 static int    g_preview = 0;      // --preview：非因果注意力（启用预览路径的块内双向）
 static int    g_force_causal = 0;  // --causal：强制因果注意力（关闭预览路径的块内双向）
 static int    g_rep_throttle = 0;  // --rep-throttle：检测到重复就本步只提交 1 个
@@ -144,10 +145,6 @@ static bool init(Engine & E, const std::string & path, int ngl, int n_ctx, int b
     // 关键：llama_context 默认 causal_attn = (attention_type == CAUSAL)。
     // Clover 的预览路径要求「前缀因果 + 块内双向」，必须显式设为 NON_CAUSAL，
     // 否则块内 token 互相看不见 -> 大块必然退化。
-    if (g_preview) {
-        cp.attention_type = LLAMA_ATTENTION_TYPE_NON_CAUSAL;
-        fprintf(stderr, "[bd] preview mode: attention_type = NON_CAUSAL\n");
-    }
     E.ctx = llama_init_from_model(E.model, cp);
     // --causal：强制因果注意力。用于验证「块内双向（预览路径）」到底有没有起作用。
     if (g_force_causal) {
@@ -170,7 +167,7 @@ static bool init(Engine & E, const std::string & path, int ngl, int n_ctx, int b
 static bool decode_block(Engine & E, const std::vector<llama_token> & seq,
                          const std::vector<llama_token> & blk,
                          const std::vector<char> & want_logits, bool with_prefix,
-                         int prepend = 0) {
+                         int prepend = 0, int causal = -1) {
     // prepend > 0：只把前缀最后 prepend 个 token 一起解码（流水线模式），
     // 它们会重写自己位置的 KV —— 顺便修好上一块留下的 mask 痕迹。
     const int base = with_prefix ? (int) seq.size() : prepend;
@@ -204,6 +201,11 @@ static bool decode_block(Engine & E, const std::vector<llama_token> & seq,
         // g_logits_all: 恒定请求所有位置的 logits —— out_ids 不再随 pending 变化，
         // CUDA Graph 才能复用（否则每步重捕获 37k 节点的图，约 35ms）。
         E.batch.logits[idx]    = (g_logits_all || want_logits[i]) ? true : false;
+    }
+    // 预览路径：块内双向；前缀/刷新/校验：因果。切换会重建图，但形状本来就在变。
+    if (causal >= 0 && (bool) causal != g_cur_causal) {
+        llama_set_causal_attn(E.ctx, (bool) causal);
+        g_cur_causal = (bool) causal;
     }
     const double _s0 = now_ms();
     const bool okk = llama_decode(E.ctx, E.batch) == 0;
@@ -356,7 +358,7 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
                 // 上一块 refresh 之后状态已经是干净的前缀，直接解码，省一次回滚
                 with_prefix = false;
                 double _t = now_ms();
-                ok = decode_block(E, seq, blk, want, false, g_pipeline ? pp : 0);
+                ok = decode_block(E, seq, blk, want, false, g_pipeline ? pp : 0, g_preview ? 0 : 1);
                 t_fwd += now_ms() - _t;
             } else if (use_snap) {
                 with_prefix = false;
@@ -371,7 +373,7 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
                 t_rest += now_ms() - _t;   // TIMING
                 if (ok && !with_prefix) {
                     _t = now_ms();
-                    ok = decode_block(E, seq, blk, want, false, g_pipeline ? pp : 0);
+                    ok = decode_block(E, seq, blk, want, false, g_pipeline ? pp : 0, g_preview ? 0 : 1);
                     t_fwd += now_ms() - _t;   // TIMING
                 }
                 if (!ok) { use_snap = false; with_prefix = true; }
@@ -379,7 +381,7 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
             if (with_prefix) {
                 llama_memory_clear(E.mem, true);
                 double _t = now_ms();
-                ok = decode_block(E, seq, blk, want, true);
+                ok = decode_block(E, seq, blk, want, true, 0, 1);
                 t_fwd += now_ms() - _t;   // TIMING
                 if (!ok) { fprintf(stderr, "[bd] decode failed\n"); return false; }
             }
@@ -542,13 +544,13 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
             // 和步进循环一样：丢掉块窗口的 KV + 恢复递推状态，只编这 block 个 token。
             if (use_snap) {
                 if (!llama_memory_seq_rm(E.mem, 0, (llama_pos) seq.size(), -1) || !restore(E) ||
-                    !decode_block(E, seq, blk, all_logits, false)) {
+                    !decode_block(E, seq, blk, all_logits, false, 0, 1)) {
                     fprintf(stderr, "[bd] verify decode failed\n");
                     return false;
                 }
             } else {
                 llama_memory_clear(E.mem, true);
-                if (!decode_block(E, seq, blk, all_logits, true)) {
+                if (!decode_block(E, seq, blk, all_logits, true, 0, 1)) {
                     fprintf(stderr, "[bd] verify decode failed\n");
                     return false;
                 }
@@ -617,7 +619,7 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
             // refresh 也走 decode_block，它的 submit 要单独统计（否则会混进 step 的账）
             const double _ps = g_submit_ms, _pw = g_gpuwait_ms;
             const bool _rok = rm_ok && restore(E) &&
-                (n_new == 0 || decode_block(E, pos_stub, committed, none_log, false));
+                (n_new == 0 || decode_block(E, pos_stub, committed, none_log, false, 0, 1));
             g_ref_submit_ms += g_submit_ms - _ps;  g_submit_ms  = _ps;
             g_ref_wait_ms   += g_gpuwait_ms - _pw; g_gpuwait_ms = _pw;
             if (_rok && snapshot(E)) {
