@@ -2483,3 +2483,26 @@ bd -m clover.gguf -ngl 99 -c 4096 --snapshot --block 2 --steps 1
 ```
 
 **27.7 tok/s，质量实测连贯。相对昨天 24.9 是 +11%，相对 AR（39）是 0.71×。**
+
+### 512 token 长测：steps=1 的加速是有代价的
+
+短测（192 token）看不出来，长测（512）暴露了：
+
+| 配置 | tok/s | 词数 | 最长连续重复 | 尾部 |
+| --- | ---: | ---: | ---: | --- |
+| **阈值（~1/步）** | 20.77 | 403 | 2 | `he guided the little boat clear the reef and into the` ✓ |
+| steps=1（2/步） | **27.58** | 309 | 2 | `No spoke until spoke dawn down. Then, said softly "I'll radio you help." She shook, tears head.` ✗ |
+
+**没有 token 级重复（最长都是 2），但 steps=1 的语法在长文本上崩了：**
+`No spoke until spoke dawn down` / `She shook, tears head` —— 词都在，但句法散了。
+
+**结论：steps=1 是「快 33%、语法受损」的模式，不是免费提速。**
+
+### 最终建议
+
+| 场景 | 配置 | tok/s | 质量 |
+| --- | --- | ---: | --- |
+| 要质量 | `--block 2`（阈值） | 20.8~24.9 | 通顺 |
+| 要速度 | `--block 2 --steps 1` | 27.6~28.2 | 语法受损 |
+
+**默认应该用阈值模式。`--steps 1` 作为可选的高速档，文档里必须标注质量代价。**
