@@ -47,6 +47,8 @@ static int    g_logit_k    = 0;     // --logit-k 只给前 K 个 pending 位置�
 // 以下三个是实验开关，实测无效（详见 docs/BD-STAGE4.md），保留以便复现：
 static int    g_adaptive   = 0;
 static int    g_rep_guard  = 0;
+static float  g_top_p = 1.0f;    // --top-p P：核采样（1.0 = 不限制）
+static int    g_early_stop = 0;  // --early-stop N：argmax 连续 N 步不变就停止去噪（FLUNG 的做法）
 static float  g_rep_pen = 0.9f;  // --rep-pen P：近期出现过的 token 的 logit 惩罚
 static float  g_temp = 0.0f;    // --temp T：0 = argmax（贪心），>0 = 按温度采样
 static unsigned g_rng = 12345u;  // 采样用随机数
@@ -281,6 +283,9 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
         std::vector<llama_token> blk(E.block, MASK_ID);
         std::vector<char> pending(E.block, 1);
         int left = E.block, steps = 0;
+        // early-stop：argmax 连续 N 步不变就认定收敛，把剩余位置一起定稿（FLUNG-8B 的做法）
+        std::vector<llama_token> prev_pred(E.block, MASK_ID);
+        int stable = 0;
         std::vector<llama_token> pred(E.block, MASK_ID);
 
         const int step_cap = (E.s2d2 ? E.draft_steps : E.max_steps) * cap_boost;
@@ -391,13 +396,26 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
                         if (d < cut) continue;
                         s2 += (double) expf((d - bv) / g_temp);
                     }
+                    // top-p（核采样）：先算阈值，把累积概率超过 p 的尾巴切掉。
+                    // FLUNG-8B 的默认采样是 temp 0.3 + top-p 0.9。
+                    float pcut = -INFINITY;
+                    if (g_top_p < 1.0f && s2 > 0.0) {
+                        double acc2 = 0.0;
+                        for (int v = 0; v < E.n_vocab; ++v) {
+                            if (v == MASK_ID) continue;
+                            const float d = adj_buf[v];
+                            if (d < cut) continue;
+                            acc2 += (double) expf((d - bv) / g_temp) / s2;
+                            if (acc2 >= (double) g_top_p) { pcut = d; break; }
+                        }
+                    }
                     g_rng = g_rng * 1664525u + 1013904223u;
                     const double r = (g_rng >> 8) / 16777216.0 * s2;
                     double acc = 0.0; int pick = best;
                     for (int v = 0; v < E.n_vocab; ++v) {
                         if (v == MASK_ID) continue;
                         const float d = adj_buf[v];
-                        if (d < cut) continue;
+                        if (d < cut || d < pcut) continue;
                         acc += (double) expf((d - bv) / g_temp);
                         if (acc >= r) { pick = v; break; }
                     }
@@ -409,6 +427,24 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
                 }
             }
             g_logit_ms += now_ms() - _tl;
+
+            // ── early stop（FLUNG-8B）：argmax 连续 N 步不变 -> 认为已收敛
+            if (g_early_stop > 0) {
+                bool same = true;
+                for (int i = 0; i < E.block; ++i) {
+                    if (pending[i] && pred[i] != prev_pred[i]) { same = false; break; }
+                }
+                for (int i = 0; i < E.block; ++i) prev_pred[i] = pred[i];
+                stable = same ? stable + 1 : 0;
+                if (stable >= g_early_stop) {
+                    for (int i = 0; i < E.block; ++i) {
+                        if (pending[i] && pred[i] != MASK_ID) {
+                            blk[i] = pred[i]; pending[i] = 0; --left;
+                        }
+                    }
+                    if (left == 0) break;   // 走正常收尾（refresh 仍会执行）
+                }
+            }
 
             // SetCommit：不按单点阈值提交，而是按置信度降序，
             // 取「累积联合置信度 >= joint」的最长前缀一起提交。
@@ -647,6 +683,8 @@ int main(int argc, char ** argv) {
         else if (a == "--steps") g_steps_pb = std::stoi(next());
         else if (a == "--temp") g_temp = std::stof(next());
         else if (a == "--rep-pen") g_rep_pen = std::stof(next());
+        else if (a == "--top-p") g_top_p = std::stof(next());
+        else if (a == "--early-stop") g_early_stop = std::stoi(next());
         else if (a == "--commit-at") g_commit_at = std::stoi(next());
         else if (a == "--floor") g_floor_conf = std::stof(next());
         else if (a == "--replay") replay = true;
