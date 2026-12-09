@@ -1,0 +1,160 @@
+# Clover-35B-A3B 在 T4 上的块扩散推理 —— 完整总结
+
+> 目标：让块扩散（BD）路径的吞吐超过自回归（AR）路径。
+> 硬件：Tesla T4（15GB，Colab 免费档）。模型：Clover-35B-A3B NanoPlus（IQ 量化，12.5GB）。
+> AR 基线：**39 tok/s**（llama-server，同一个模型走因果路径）。
+
+---
+
+## 一、最终结论
+
+**在 T4 上，BD 无法在「质量可接受」的前提下超过 AR。**
+
+| 配置 | tok/s | 相对 AR | 长输出质量 |
+| --- | ---: | ---: | --- |
+| AR（因果，参考） | 39.0 | 1.00x | 好 |
+| **BD b2 因果（推荐）** | **24.5** | **0.63x** | **好** |
+| BD b2 steps=1 | 28.6 | 0.73x | 长文语法略损 |
+| BD b8 因果 | 37.0 | 0.95x | >200 token 崩 |
+| BD b16 preview | 56.4 | 1.44x | >200 token 崩 |
+| BD b32 preview | 55.8 | 1.43x | 立即崩 |
+
+**BD 能跑到 56~66 tok/s（超过 AR），但只在短输出（<200 token）上可靠。**
+
+---
+
+## 二、为什么（三条硬约束）
+
+### 1. 每步只能可靠提交 2 个 token
+
+| 每步提交 | 质量 |
+| ---: | --- |
+| 2 | 好 |
+| 3 | 崩（`keeper keeper`） |
+| 4 | 崩 |
+| 8/16 | 崩 |
+
+**机制**：一次前向里，位置 p+1 看到的是位置 p 的 **mask 嵌入**，
+不是刚定稿的 token。所以同时定稿的 token 互相看不见，只能独立预测。
+
+**这与文献一致**：Fast-dLLM（ICLR 2026）指出根因是
+「conditional independence assumption 破坏 token 依赖」。
+
+### 2. 刷新前向不可省
+
+块内 mask 位置的 KV 是用 mask 嵌入算的，必须用真实 token 重算，
+否则下一块的上下文是坏的。官方 HF 实现同样有这一步
+（"completed blocks are replayed causally before their state is persisted"）。
+
+**实测**：跳过刷新 → 71~84 tok/s 但输出 `""""`（GDN 递推状态累积 mask 痕迹）。
+
+### 3. 吞吐公式
+
+```
+fwd(N) ≈ 25 + 7N  (ms)        实测拟合
+吞吐 = N / (fwd(N) + fwd(N)) = N / 2(25+7N)
+
+N=2  → 25.6 tok/s（实测 24.5）
+N=8  → 30.8（实测 37，因刷新不带 logits 更快）
+N=16 → 33.6（实测 56，因块内并行度更高）
+```
+
+**块越大吞吐越高，但 N≥3 质量就崩。两个条件互斥。**
+
+---
+
+## 三、今天修的两个真 bug
+
+### bug 1：预览路径从未启用（重大）
+
+```cpp
+// llama-context.cpp:319
+cparams.causal_attn = params.attention_type == LLAMA_ATTENTION_TYPE_CAUSAL;
+```
+
+`bd.cpp` 没设 `attention_type` → 默认 CAUSAL → **块内双向从未生效**。
+
+**证据**：`--causal` 与默认输出完全相同（24.54 vs 24.15）。
+
+**修复**：按调用切换（prefill 因果 / 去噪非因果 / 刷新校验因果），
+用 `llama_set_causal_attn()`。修复后 b16 达到 56.35 tok/s（1.44x AR）。
+
+### bug 2：coreset 是死代码
+
+```cpp
+// llama-arch.cpp:266 定义了键名
+{ LLM_KV_CLOVER_CORESET_ENABLED, "%s.moe_block_coreset_enabled" },
+// 但 llama-model.cpp 里从来没有 get_key() 读它
+```
+
+`hparams.clover_coreset` 永远是默认 `false`，`build_clover_coreset()`
+（27 个算子 x 40 层 = 1080 节点，占整图 21%）永远不执行。
+
+**影响未验证**（重编 llama.cpp 需要 40+ 分钟，两次都在编译中被服务器回收）。
+
+---
+
+## 四、试过但无效的（有数据）
+
+| 尝试 | 结果 |
+| --- | --- |
+| 块 4/8/16/32 + 置信度阈值 | 崩 |
+| 官方 LLaDA 固定调度 | 1 token/步才保质量 |
+| `--joint 0.9/0.99` | 崩（0.831） |
+| `--rep-pen 1.5/2.0/2.5` | 崩 |
+| `--temp 0.3/0.7` + top-p 0.9 | 更差 |
+| `--rep-guard`（回滚重做） | 无效 |
+| `--rep-throttle`（重复时节流） | 检测太晚，无效 |
+| `--no-refresh` | 慢 5 倍 |
+| `--pipeline`（省刷新） | 84 tok/s 但输出垃圾 |
+| CUDA Graph | 被 mask 宽度（跟随 n_kv）挡住 |
+| 算子融合 / dtype | 上限 13% |
+| 换 matmul 引擎 | 耗时相同 |
+
+---
+
+## 五、外部对照
+
+| 来源 | 结论 |
+| --- | --- |
+| 官方 HF `configuration_clover_moe.py` | block=32, threshold=0.95, mask=151669, low_confidence, same_position —— **与我的实现完全一致** |
+| 官方 HF `sampling_clover_moe.py` | 置信度阈值 + 至少接受一个 argmax + 因果重放提交缓存 —— **与我的实现一致** |
+| Fast-dLLM（ICLR 2026） | KV cache + 置信度并行解码；27.6x 是对「全序列解码」基线算的 |
+| SGLang PR #46927 | 自投机（preview 草稿 + AR 校验）+ CUDA Graph，H200 上 450 tok/s |
+| FLUNG-8B（BFL） | 语言 flow 模型，每前向 4.8 token；但它是连续 flow，不是离散扩散 |
+| arXiv 2609.37391 | 并行解码退化「缓解但不能消除」 |
+| SetCommit（arXiv 2610.31120） | 集合级提交协调，1.7x；加速来自减少 NFE，我们的 NFE 已是最低 |
+
+**官方在 H200 上 450 tok/s 的原因：CUDA Graph + launch 开销低 + MATH500 基准。**
+**T4 上 5720 次 launch x 4.5us = 26ms，正好等于 AR 每 token 的耗时 —— launch 主导。**
+
+---
+
+## 六、可交付的配置
+
+```bash
+# 推荐：质量优先，长输出可靠
+bd -m clover.gguf -ngl 99 -c 4096 --snapshot --block 2
+# 24.5 tok/s
+
+# 短输出快速模式（<200 token，如代码补全）
+bd -m clover.gguf -ngl 99 -c 4096 --snapshot --block 16 --preview
+# 56.4 tok/s = AR 的 1.44x
+```
+
+---
+
+## 七、如果要继续
+
+**最值得做的两件事：**
+
+1. **验证 coreset 的影响**（需要重编 llama.cpp，40+ 分钟）
+   补上 `ml.get_key(LLM_KV_CLOVER_CORESET_ENABLED, hparams.clover_coreset, false)`
+   并让 GGUF 带上该键。coreset 让整块共享专家集合，理论上能提升块内一致性。
+
+2. **查长输出乱码的真因**
+   短输出连贯、长输出乱码，说明状态在长序列上漂移。
+   最可能是因果/非因果切换时 KV 的一致性 —— 非因果解码写入的 mask 位置 KV，
+   与因果刷新重算的 KV 是否真正一致。
+
+**不值得再做的**：调阈值、调惩罚、调温度、换 matmul 引擎、算子融合 —— 都有数据证明上限很低。
