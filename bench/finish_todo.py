@@ -41,8 +41,9 @@ if os.path.exists(BD):
 
 CASES = [
     ("b2s1 基线", ["--block", "2", "--steps", "1"]),
-    ("b2s1 no-refresh", ["--block", "2", "--steps", "1", "--no-refresh"]),
-    ("b3s1 no-refresh", ["--block", "3", "--steps", "1", "--no-refresh"]),
+    ("b2s1 pipeline", ["--block", "2", "--steps", "1", "--pipeline"]),
+    ("b3s1 pipeline", ["--block", "3", "--steps", "1", "--pipeline"]),
+    ("b4s1 pipeline", ["--block", "4", "--steps", "1", "--pipeline"]),
 ]
 
 for label, args in CASES:

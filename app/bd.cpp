@@ -48,6 +48,7 @@ static int    g_logit_k    = 0;     // --logit-k 只给前 K 个 pending 位置�
 static int    g_adaptive   = 0;
 static int    g_rep_guard  = 0;
 static float  g_top_p = 1.0f;    // --top-p P：核采样（1.0 = 不限制）
+static int    g_pipeline = 0;   // --pipeline：把上一块的真实 token 一起解码，省掉 refresh
 static int    g_no_refresh = 0;  // --no-refresh：定稿后不重编（KV 里留 mask 的痕迹，实验用）
 static int    g_early_stop = 0;  // --early-stop N：argmax 连续 N 步不变就停止去噪（FLUNG 的做法）
 static float  g_rep_pen = 0.9f;  // --rep-pen P：近期出现过的 token 的 logit 惩罚
@@ -153,14 +154,27 @@ static bool init(Engine & E, const std::string & path, int ngl, int n_ctx, int b
 // 把 seq（前缀，可选）+ blk（当前块）喂进去；logits 只为块的 pending 位置打开
 static bool decode_block(Engine & E, const std::vector<llama_token> & seq,
                          const std::vector<llama_token> & blk,
-                         const std::vector<char> & want_logits, bool with_prefix) {
-    const int base = with_prefix ? (int) seq.size() : 0;
+                         const std::vector<char> & want_logits, bool with_prefix,
+                         int prepend = 0) {
+    // prepend > 0：只把前缀最后 prepend 个 token 一起解码（流水线模式），
+    // 它们会重写自己位置的 KV —— 顺便修好上一块留下的 mask 痕迹。
+    const int base = with_prefix ? (int) seq.size() : prepend;
     E.batch.n_tokens = base + (int) blk.size();
 
     if (with_prefix) {
         for (int i = 0; i < (int) seq.size(); ++i) {
             E.batch.token[i]     = seq[i];
             E.batch.pos[i]       = i;
+            E.batch.n_seq_id[i]  = 1;
+            E.batch.seq_id[i][0] = 0;
+            E.batch.logits[i]    = false;
+        }
+    }
+    if (!with_prefix && prepend > 0) {
+        const int start = (int) seq.size() - prepend;
+        for (int i = 0; i < prepend; ++i) {
+            E.batch.token[i]     = seq[start + i];
+            E.batch.pos[i]       = start + i;
             E.batch.n_seq_id[i]  = 1;
             E.batch.seq_id[i][0] = 0;
             E.batch.logits[i]    = false;
@@ -299,6 +313,8 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
         while (left > 0 && steps < (steps < cap_soft ? cap_soft : cap_hard)) {
             bool ok = false;
             bool with_prefix = true;
+            // 流水线：把上一块的 block 个 token 一起解码，省掉 refresh
+            const int pp = g_pipeline ? std::min<int>(E.block, (int) seq.size()) : 0;
             // ── 保守版跨块流水：最后一步用上一步的预测填满，解码一次同时完成
             //    「定稿」和「状态刷新」，省掉每块一次的 refresh 前向。
             // 默认关闭：只有显式 --commit-at N 才启用（对 block=2 会丢掉最后一步的 logits）
@@ -321,11 +337,11 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
                     if (cnt++ >= g_logit_k) want[i] = 0;
                 }
             }
-            if (use_snap && state_clean) {
+            if (g_pipeline || (use_snap && state_clean)) {
                 // 上一块 refresh 之后状态已经是干净的前缀，直接解码，省一次回滚
                 with_prefix = false;
                 double _t = now_ms();
-                ok = decode_block(E, seq, blk, want, false);
+                ok = decode_block(E, seq, blk, want, false, g_pipeline ? pp : 0);
                 t_fwd += now_ms() - _t;
             } else if (use_snap) {
                 with_prefix = false;
@@ -340,7 +356,7 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
                 t_rest += now_ms() - _t;   // TIMING
                 if (ok && !with_prefix) {
                     _t = now_ms();
-                    ok = decode_block(E, seq, blk, want, false);
+                    ok = decode_block(E, seq, blk, want, false, g_pipeline ? pp : 0);
                     t_fwd += now_ms() - _t;   // TIMING
                 }
                 if (!ok) { use_snap = false; with_prefix = true; }
@@ -354,7 +370,7 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
             }
             state_clean = false;   // 块窗口已写进 KV
             if (filled_final) { ++steps; ++total_steps; break; }   // 填满即定稿，无需 logits
-            const int logits_base = with_prefix ? (int) seq.size() : 0;
+            const int logits_base = with_prefix ? (int) seq.size() : (g_pipeline ? pp : 0);
             ++steps; ++total_steps;
 
             double _tl = now_ms();
@@ -544,7 +560,11 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
         // 不做这一步的话，下一块的 restore 会退回旧状态，位置跳变 ->
         // "the tokens of sequence 0 in the input batch have inconsistent sequence positions"
         // 注意：不能 llama_memory_clear 之后全量重编 —— 那是 O(n)，块越小越亏。
-        if (g_no_refresh) {
+        if (g_pipeline) {
+            // 流水线模式：块内 mask 的 KV 会在下一块解码时被真实 token 覆盖，
+            // 所以这里不做 refresh。递推状态继续前进（会带一点 mask 的痕迹）。
+            state_clean = false;
+        } else if (g_no_refresh) {
             // 实验：跳过重编。块内 mask 位置的 KV 保持不动，
             // 下一块直接在其后继续 —— 如果质量能守住，就是 1 前向/块。
             state_clean = false;
@@ -691,6 +711,7 @@ int main(int argc, char ** argv) {
         else if (a == "--top-p") g_top_p = std::stof(next());
         else if (a == "--early-stop") g_early_stop = std::stoi(next());
         else if (a == "--no-refresh") g_no_refresh = 1;
+        else if (a == "--pipeline") g_pipeline = 1;
         else if (a == "--commit-at") g_commit_at = std::stoi(next());
         else if (a == "--floor") g_floor_conf = std::stof(next());
         else if (a == "--replay") replay = true;
