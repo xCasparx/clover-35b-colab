@@ -9,8 +9,12 @@
 
 ## 一句话结论
 
-**自回归（AR）在 T4 上是 39 tok/s，块扩散（BD）质量可靠时是 24.5 tok/s（0.63x）；
-BD 能跑到 56 tok/s（1.44x）但只在短输出（<200 token）上可靠。**
+**自回归（AR）在 T4 上是 39 tok/s。**
+
+**块扩散（BD）最佳可靠配置是 `--block 16 --preview --s2d2`：29.9 tok/s，400 token 无退化**
+（质量由 AR 验证器保证）。比基线快 16%，是 AR 的 0.77x。
+
+**BD 能跑到 56 tok/s（1.44x AR）但只在短输出（<200 token）上可靠。**
 
 完整数据、机制分析、外部对照见 **[docs/SUMMARY.md](docs/SUMMARY.md)**。
 
@@ -42,14 +46,17 @@ BD 能跑到 56 tok/s（1.44x）但只在短输出（<200 token）上可靠。**
 # 1. 新服务器上先部署（拉二进制 + 模型 + 编译 bd）
 python3 bench/redeploy.py
 
-# 2. 推荐配置：质量优先，长输出可靠
+# 2. 推荐配置：preview 草稿 + AR 验证（质量构造性保证）
 LD_LIBRARY_PATH=/content/cs2/build/bin:/usr/local/cuda-13.0/compat \
   /content/bd -m /content/models/clover.gguf -ngl 99 -c 4096 \
-  -p "写一个快排" -n 256 --snapshot --block 2
-# 24.5 tok/s
+  -p "写一个快排" -n 400 --snapshot --block 16 --preview --s2d2
+# 29.9 tok/s，400 token 无退化
 
-# 3. 短输出快速模式（代码补全等，<200 token）
-#    加 --preview，块内双向注意力生效
+# 3. 最稳（纯因果，不用验证器）
+  ... --snapshot --block 2
+# 25.7 tok/s
+
+# 4. 短输出极速（<200 token，无验证）
   ... --snapshot --block 16 --preview
 # 56.4 tok/s = AR 的 1.44x
 ```
