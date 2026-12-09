@@ -48,6 +48,7 @@ static int    g_logit_k    = 0;     // --logit-k 只给前 K 个 pending 位置�
 static int    g_adaptive   = 0;
 static int    g_rep_guard  = 0;
 static float  g_top_p = 1.0f;    // --top-p P：核采样（1.0 = 不限制）
+static int    g_no_refresh = 0;  // --no-refresh：定稿后不重编（KV 里留 mask 的痕迹，实验用）
 static int    g_early_stop = 0;  // --early-stop N：argmax 连续 N 步不变就停止去噪（FLUNG 的做法）
 static float  g_rep_pen = 0.9f;  // --rep-pen P：近期出现过的 token 的 logit 惩罚
 static float  g_temp = 0.0f;    // --temp T：0 = argmax（贪心），>0 = 按温度采样
@@ -543,7 +544,11 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
         // 不做这一步的话，下一块的 restore 会退回旧状态，位置跳变 ->
         // "the tokens of sequence 0 in the input batch have inconsistent sequence positions"
         // 注意：不能 llama_memory_clear 之后全量重编 —— 那是 O(n)，块越小越亏。
-        if (use_snap && filled_final) {
+        if (g_no_refresh) {
+            // 实验：跳过重编。块内 mask 位置的 KV 保持不动，
+            // 下一块直接在其后继续 —— 如果质量能守住，就是 1 前向/块。
+            state_clean = false;
+        } else if (use_snap && filled_final) {
             // 最后一步解码用的就是定稿 token，KV/递推状态已经正确 —— 只更新快照，不重编。
             // 注意：快照必须刷新，否则下一步 restore 会退回上一块的状态（位置错乱）。
             if (!snapshot(E)) use_snap = false;
@@ -685,6 +690,7 @@ int main(int argc, char ** argv) {
         else if (a == "--rep-pen") g_rep_pen = std::stof(next());
         else if (a == "--top-p") g_top_p = std::stof(next());
         else if (a == "--early-stop") g_early_stop = std::stoi(next());
+        else if (a == "--no-refresh") g_no_refresh = 1;
         else if (a == "--commit-at") g_commit_at = std::stoi(next());
         else if (a == "--floor") g_floor_conf = std::stof(next());
         else if (a == "--replay") replay = true;
