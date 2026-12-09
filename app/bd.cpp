@@ -48,6 +48,7 @@ static int    g_logit_k    = 0;     // --logit-k 只给前 K 个 pending 位置�
 static int    g_adaptive   = 0;
 static int    g_rep_guard  = 0;
 static float  g_top_p = 1.0f;    // --top-p P：核采样（1.0 = 不限制）
+static int    g_rep_throttle = 0;  // --rep-throttle：检测到重复就本步只提交 1 个
 static int    g_pipeline = 0;   // --pipeline：把上一块的真实 token 一起解码，省掉 refresh
 static int    g_no_refresh = 0;  // --no-refresh：定稿后不重编（KV 里留 mask 的痕迹，实验用）
 static int    g_early_stop = 0;  // --early-stop N：argmax 连续 N 步不变就停止去噪（FLUNG 的做法）
@@ -445,6 +446,20 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
             }
             g_logit_ms += now_ms() - _tl;
 
+            // ── 重复节流：尾部出现连续重复就本步只提交 1 个
+            // 根因：重复的 token 置信度极高（p>0.99），阈值拦不住，一步提交十几个 -> 雪崩。
+            // 这里不是回滚（--rep-guard 那样），只是降速，让后续步有机会纠正。
+            int max_commit = E.block;
+            if (g_rep_throttle && seq.size() >= 9) {
+                const int n = (int) seq.size();
+                // 检查最后 9 个 token 是否 = [a,b,c][a,b,c][a,b,c]
+                bool rep = true;
+                for (int k = 0; k < 6 && rep; ++k) {
+                    if (seq[n - 1 - k] != seq[n - 7 - k]) rep = false;
+                }
+                if (rep) max_commit = 1;
+            }
+
             // ── early stop（FLUNG-8B）：argmax 连续 N 步不变 -> 认为已收敛
             if (g_early_stop > 0) {
                 bool same = true;
@@ -479,6 +494,7 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
                 for (int idx : ord) {
                     if (moved >= k) break;
                     blk[idx] = pred[idx]; pending[idx] = 0; --left; ++moved;
+                    if (moved >= max_commit) break;
                 }
             } else {
                 for (int idx : ord) {
@@ -712,6 +728,7 @@ int main(int argc, char ** argv) {
         else if (a == "--early-stop") g_early_stop = std::stoi(next());
         else if (a == "--no-refresh") g_no_refresh = 1;
         else if (a == "--pipeline") g_pipeline = 1;
+        else if (a == "--rep-throttle") g_rep_throttle = 1;
         else if (a == "--commit-at") g_commit_at = std::stoi(next());
         else if (a == "--floor") g_floor_conf = std::stof(next());
         else if (a == "--replay") replay = true;
