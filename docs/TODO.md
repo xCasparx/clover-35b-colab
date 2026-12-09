@@ -1,10 +1,26 @@
-# 明天要做的两件事
+# 明天要做的事（按优先级）
 
 > 前置：开新 Colab 服务器后先跑 `python3 bench/redeploy.py`（约 8 分钟）。
 
 ---
 
-## 任务 1：验证 coreset 的影响（优先）
+## 任务 0：搞清「部分接受的状态回滚」（最高优先，见 docs/EXTERNAL.md）
+
+**FastLLM 的做法**：保存初始 FP32 状态 + **逐 token 更新记录**，部分接受时
+**按原有舍入顺序重建状态**（避免逐 token 保存完整矩阵）。
+
+**我们的做法**：`restore()` 到块起点 → 重编已接受前缀。
+
+**要验证**：重编路径和原始递推的数值是否一致。
+- (a) 直接递推 N 个 token 的状态
+- (b) 递推 M 个 → restore → 重编 N-M 个的状态
+
+比较两者 L2。**若非零，说明舍入路径不同 -> 长输出累积漂移**（这正是我们看到的
+「短输出连贯、长输出乱码」）。
+
+---
+
+## 任务 1：验证 coreset 的影响
 
 ### 为什么
 
@@ -107,3 +123,17 @@ cmake --build /tmp/src/build-coreset -j4 --target llama
 > "completed blocks are **replayed causally** before their state is persisted."
 
 所以刷新必须因果。要查的是「刷新之后，前缀 KV 和状态是否真的回到了干净状态」。
+
+
+---
+
+## 参考：外部实现的关键数据（详见 docs/EXTERNAL.md）
+
+**CMF/Cortiq 0.8.52 把 Clover 的默认从块扩散改成了因果路径：**
+RTX 5090 上 **120 tok/s（因果）vs 26 tok/s（去噪）**，差 4.6 倍。
+
+**FastLLM 的默认配置：** 块宽 16、自投机、接受规则 `threshold`（ratio=1, delta=0.6）、
+SM75 用 FP16、coreset 每请求独立保留。
+
+**结论：连厂商生态里的高速实现都放弃块扩散了。**
+如果目标只是「T4 上跑得最快」，优化 AR 路径可能比死磕 BD 划算 —— 需要拍板。
