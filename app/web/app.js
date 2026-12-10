@@ -12,7 +12,7 @@ const state = {
   online: false,
   model: 'Clover-35B-A3B',
   think: true,
-  mode: 'bd3',      // 'ar' | 'bd2' | 'bd3'
+  mode: 'bd2',      // 'ar' | 'bd2' | 'bd3'（b3 长文会退化，默认用 b2）
   maxTokens: 512,
 };
 
@@ -634,15 +634,15 @@ document.querySelectorAll('.sug').forEach((b) => {
 /* ── 模式选择：AR / BD·b2 / BD·b3 ─────────────────────────── */
 const MODE_META = {
   ar:  { rate: 'T4', conn: '自回归', who: '本地 · 自回归', label: 'AR' },
-  bd2: { rate: 'T4', conn: '擴散 b2', who: '本地 · 擴散 b2', label: 'BD·b2' },
-  bd3: { rate: 'T4', conn: '擴散 b3', who: '本地 · 擴散 b3', label: 'BD·b3' },
+  bd2: { rate: 'T4', conn: '擴散 b2', who: '本地 · 擴散 b2（穩）', label: 'BD·稳' },
+  bd3: { rate: 'T4', conn: '擴散 b3', who: '本地 · 擴散 b3（快）', label: 'BD·快' },
 };
 
 function paintMode() {
   document.querySelectorAll('.mode-btn').forEach((b) => {
     b.classList.toggle('active', b.dataset.mode === state.mode);
   });
-  const m = MODE_META[state.mode] || MODE_META.bd3;
+  const m = MODE_META[state.mode] || MODE_META.bd2;
   $('#connLabel').textContent = m.conn;
   $('#whoSub').textContent = m.who;
   // AR 支持深度思考；扩散不支持（模型没有 thinking 通道）

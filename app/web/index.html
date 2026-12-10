@@ -134,9 +134,9 @@
             搜索
           </button>
           <div class="mode-sel" id="modeSel" role="group" aria-label="推理模式">
-            <button class="mode-btn" data-mode="ar" title="自回归：39 tok/s，最稳">AR</button>
-            <button class="mode-btn" data-mode="bd2" title="块扩散 b2：最保守，每步约 1 token">BD·b2</button>
-            <button class="mode-btn active" data-mode="bd3" title="块扩散 b3：速度/质量拐点">BD·b3</button>
+            <button class="mode-btn" data-mode="ar" title="自回归：39 tok/s，最稳，支持深度思考">AR</button>
+            <button class="mode-btn active" data-mode="bd2" title="块扩散 b2：24 tok/s，每步约 1 token，实测 4/4 提示词正常，最长 2048 token 仍干净">BD·稳</button>
+            <button class="mode-btn" data-mode="bd3" title="块扩散 b3：31 tok/s，但长文提示有 2/4 概率退化（技术解释/故事），短答更安全">BD·快</button>
           </div>
           <button class="chip accent" id="thinkBtn" data-on="1">
             <span class="chip-dot"></span>深度思考<span class="chip-sep">·</span><span id="thinkLabel">标准</span>
