@@ -669,16 +669,18 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
         // 代价：中间块的状态带 mask 痕迹（只累积 N-1 块）。
         // 诊断：GDN 递推状态的范数。若单调衰减到接近 0，说明「记忆」在流失。
         if (getenv("BD_STATE_DEBUG") && !E.snap.empty()) {
-            const float * sp = reinterpret_cast<const float *>(E.snap.data());
-            const size_t nf = E.snap.size() / sizeof(float);
+            // 跳过序列化头部（magic + n_tokens + 各张量尺寸），否则量到的是头部字段
+            const size_t hdr = 64;
+            const float * sp = reinterpret_cast<const float *>(E.snap.data() + hdr);
+            const size_t nf = (E.snap.size() - hdr) / sizeof(float);
             double acc = 0.0, mx = 0.0;
             for (size_t k = 0; k < nf; ++k) {
                 const double v = sp[k];
                 acc += v * v;
                 if (std::fabs(v) > mx) mx = std::fabs(v);
             }
-            fprintf(stderr, "[st] block=%d tokens=%zu L2=%.4g max=%.4g\n",
-                    blocks, seq.size(), std::sqrt(acc), mx);
+            fprintf(stderr, "[st] block=%d tokens=%zu bytes=%zu L2=%.4g max=%.4g\n",
+                    blocks, seq.size(), E.snap.size(), std::sqrt(acc), mx);
         }
 
         const bool do_refresh = (g_refresh_every <= 1) || (blocks % g_refresh_every == 0);
