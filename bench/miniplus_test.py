@@ -35,12 +35,12 @@ def max_run(w):
 
 for tag, model in (("MP", MP),):
     for blk, extra in (
-            ("4", ["--joint", "0.5"]),
-            ("4", ["--joint", "0.7"]),
-            ("4", ["--floor", "0.9", "--joint", "1.0"]),
-            ("8", ["--joint", "0.7"]),
-            ("8", ["--floor", "0.9", "--joint", "1.0"]),
-            ("2", ["--joint", "0.5"])):
+            ("4", []),
+            ("4", ["--rep-pen", "1.5"]),
+            ("4", ["--rep-pen", "2.0"]),
+            ("8", ["--rep-pen", "2.0"]),
+            ("8", ["--rep-pen", "2.5"]),
+            ("2", ["--rep-pen", "1.5"])):
         cmd = [BD, "-m", model, "-ngl", "99", "-c", "2048", "-p", P,
                "-n", "400", "--snapshot", "--block", blk] + extra
         try:
@@ -53,7 +53,7 @@ for tag, model in (("MP", MP),):
         t = re.search(r"([\d.]+) tok/s", r.stderr)
         body = re.sub(r"</?think>", " ", r.stdout)
         w = body.split()
-        lbl = f"{tag} b{blk}{' s1' if extra else ''}"
+        lbl = f"{tag} b{blk} {' '.join(extra).replace('--','') if extra else '默认'}"
         print(f"{lbl:<16} | {t.group(1) if t else '?':>6} tok/s | 词数 {len(w):3d} | 最长重复 {max_run(w):3d}", flush=True)
         print(f"   TAIL: {' '.join(w[-13:])[:98]}", flush=True)
 
