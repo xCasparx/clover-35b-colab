@@ -49,6 +49,9 @@ static int    g_adaptive   = 0;
 static int    g_rep_guard  = 0;
 static float  g_top_p = 1.0f;    // --top-p P：核采样（1.0 = 不限制）
 static bool   g_cur_causal = true;   // 当前上下文的注意力是否因果
+static int    g_accept_exact = 1;  // 1=严格匹配(默认) 0=阈值规则 p>=min(ratio, delta*e^-H)
+static float  g_accept_ratio = 1.0f;
+static float  g_accept_delta = 0.6f;
 static int    g_preview = 0;      // --preview：非因果注意力（启用预览路径的块内双向）
 static int    g_force_causal = 0;  // --causal：强制因果注意力（关闭预览路径的块内双向）
 static int    g_rep_throttle = 0;  // --rep-throttle：检测到重复就本步只提交 1 个
@@ -589,11 +592,50 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
                     }
                     if (x > bv) { bv = x; best = v; }
                 }
+                // 判定：exact 要求完全一致；阈值规则是 FastLLM 的默认
+                //   p(draft) >= min(accept_ratio, accept_delta * exp(-entropy))
+                // 低熵（高置信）时更宽松，高熵时更严格。
+                bool ok = (best == blk[i + 1]);
+                if (!ok && !g_accept_exact && blk[i + 1] != MASK_ID) {
+                    double sum = 0.0;
+                    for (int v = 0; v < E.n_vocab; ++v) {
+                        if (v == MASK_ID) continue;
+                        float x = lg[v];
+                        if (hist[v] > 0) {
+                            x -= g_rep_pen;
+                            x = x > 0 ? x / 1.05f : x * 1.05f;
+                        }
+                        sum += exp((double) (x - bv));
+                    }
+                    if (sum > 0.0) {
+                        float xd = lg[blk[i + 1]];
+                        if (hist[blk[i + 1]] > 0) {
+                            xd -= g_rep_pen;
+                            xd = xd > 0 ? xd / 1.05f : xd * 1.05f;
+                        }
+                        const double pd = exp((double) (xd - bv)) / sum;
+                        // 熵（用同一遍 softmax 的分布）
+                        double H = 0.0;
+                        for (int v = 0; v < E.n_vocab; ++v) {
+                            if (v == MASK_ID) continue;
+                            float x = lg[v];
+                            if (hist[v] > 0) {
+                                x -= g_rep_pen;
+                                x = x > 0 ? x / 1.05f : x * 1.05f;
+                            }
+                            const double pv = exp((double) (x - bv)) / sum;
+                            if (pv > 1e-12) H -= pv * log(pv);
+                        }
+                        const double thr = std::min((double) g_accept_ratio,
+                                                    (double) g_accept_delta * exp(-H));
+                        ok = pd >= thr;
+                    }
+                }
                 if (getenv("BD_VERIFY_DEBUG")) {
                     fprintf(stderr, "[v] pos=%d draft=%d best=%d %s\n", i, blk[i + 1], best,
-                            best == blk[i + 1] ? "match" : "MISMATCH");
+                            ok ? "accept" : "reject");
                 }
-                if (best != blk[i + 1]) {      // 第一个分歧点：用校验器的结果覆盖，并在此截断
+                if (!ok) {                     // 第一个不被接受的位置：用校验器的结果覆盖并截断
                     blk[i + 1] = best;
                     accept = i + 1;
                     break;
@@ -777,6 +819,9 @@ int main(int argc, char ** argv) {
         else if (a == "--rep-throttle") g_rep_throttle = 1;
         else if (a == "--causal") g_force_causal = 1;
         else if (a == "--preview") g_preview = 1;
+        else if (a == "--accept-threshold") g_accept_exact = 0;
+        else if (a == "--accept-ratio") g_accept_ratio = std::stof(next());
+        else if (a == "--accept-delta") g_accept_delta = std::stof(next());
         else if (a == "--commit-at") g_commit_at = std::stoi(next());
         else if (a == "--floor") g_floor_conf = std::stof(next());
         else if (a == "--replay") replay = true;
