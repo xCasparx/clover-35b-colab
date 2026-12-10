@@ -572,8 +572,11 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
             // 全量路径 with_prefix=true  -> 块从 seq.size() 开始。
             // 早先这里固定用 seq.size()+i，快照路径下越界拿到 NULL，
             // 被 `if (!lg) continue` 静默跳过 -> accept 永远是 E.block（验证器形同虚设）。
+            // 因果路径下是「下一 token 预测」：位置 i 的 logits 预测 token i+1。
+            // （之前写成 blk[i] vs logits[i] —— 自己预测自己，永远不匹配，
+            //   accept 恒为 1，输出几个词就停。）
             const int vbase = use_snap ? 0 : (int) seq.size();
-            for (int i = 0; i < E.block; ++i) {
+            for (int i = 0; i + 1 < E.block; ++i) {
                 const float * lg = llama_get_logits_ith(E.ctx, vbase + i);
                 if (!lg) continue;
                 int best = -1; float bv = -INFINITY;
@@ -587,11 +590,11 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
                     if (x > bv) { bv = x; best = v; }
                 }
                 if (getenv("BD_VERIFY_DEBUG")) {
-                    fprintf(stderr, "[v] pos=%d draft=%d best=%d %s\n", i, blk[i], best,
-                            best == blk[i] ? "match" : "MISMATCH");
+                    fprintf(stderr, "[v] pos=%d draft=%d best=%d %s\n", i, blk[i + 1], best,
+                            best == blk[i + 1] ? "match" : "MISMATCH");
                 }
-                if (best != blk[i]) {          // 第一个分歧点：用校验器的结果覆盖，并在此截断
-                    blk[i] = best;
+                if (best != blk[i + 1]) {      // 第一个分歧点：用校验器的结果覆盖，并在此截断
+                    blk[i + 1] = best;
                     accept = i + 1;
                     break;
                 }
