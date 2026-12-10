@@ -2,7 +2,7 @@
 import os, re, subprocess
 
 BD = "/content/bd"
-MP = "/content/models/miniplus.gguf"
+MP = "/content/models/clover.gguf"
 env = dict(os.environ)
 env["LD_LIBRARY_PATH"] = "/content/cs2/build/bin:/usr/local/cuda-13.0/compat"
 P = "Explain_the_difference_between_a_list_and_a_tuple_in_Python"
