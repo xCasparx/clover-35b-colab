@@ -17,9 +17,10 @@ def max_run(w):
     return best
 
 
-for label, args in (("b2 质量", ["--block", "2"]),
-                    ("b4 均衡", ["--block", "4"]),
-                    ("b8 速度", ["--block", "8", "--rep-pen", "2.0"])):
+for label, args in (("b3 默认", ["--block", "3"]),
+                    ("b3 rep1.5", ["--block", "3", "--rep-pen", "1.5"]),
+                    ("b3 joint.5", ["--block", "3", "--joint", "0.5"]),
+                    ("b5 默认", ["--block", "5"])):
     cmd = [BD, "-m", MP, "-ngl", "99", "-c", "2048", "-p", P, "-n", "512", "--snapshot"] + args
     r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=2400)
     t = re.search(r"([\d.]+) tok/s", r.stderr)
