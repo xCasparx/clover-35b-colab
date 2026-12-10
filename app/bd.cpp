@@ -586,6 +586,10 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
                     }
                     if (x > bv) { bv = x; best = v; }
                 }
+                if (getenv("BD_VERIFY_DEBUG")) {
+                    fprintf(stderr, "[v] pos=%d draft=%d best=%d %s\n", i, blk[i], best,
+                            best == blk[i] ? "match" : "MISMATCH");
+                }
                 if (best != blk[i]) {          // 第一个分歧点：用校验器的结果覆盖，并在此截断
                     blk[i] = best;
                     accept = i + 1;
