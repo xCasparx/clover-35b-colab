@@ -33,8 +33,8 @@ def max_run(w):
     return best
 
 
-for tag, model in (("NanoPlus", NP), ("MiniPlus", MP)):
-    for blk, extra in (("2", []), ("2", ["--steps", "1"]), ("4", ["--steps", "1"]), ("8", ["--steps", "1"])):
+for tag, model in (("MiniPlus", MP),):
+    for blk, extra in (("4", []), ("8", []), ("16", []), ("4", ["--preview"])):
         cmd = [BD, "-m", model, "-ngl", "99", "-c", "2048", "-p", P,
                "-n", "400", "--snapshot", "--block", blk] + extra
         try:
