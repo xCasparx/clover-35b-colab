@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 MODEL = os.environ.get("CLOVER_MODEL", "/content/models/miniplus.gguf")
 # MiniPlus (3.41bpw) 是 NanoPlus 的上位替代：同配置更快、同速度质量更好
 BLOCK = os.environ.get("CLOVER_BLOCK", "3")   # b3 是拐点：512/1024 token 都干净
+CTX = os.environ.get("CLOVER_CTX", "2048")   # MiniPlus 13.74GiB，-c 4096 会 OOM
 BD_BIN = "/content/bd"
 AR_BIN = "/content/cs2/build/bin/llama-server"
 LIBPATH = "/content/cs2/build/bin:/usr/local/cuda-13.0/compat"
@@ -72,7 +73,7 @@ def start_bd():
         return True
     stop_all()
     STATE["ar"] = False
-    cmd = [BD_BIN, "-m", MODEL, "--serve", "-c", "4096", "-ngl", "99", "--block", BLOCK]
+    cmd = [BD_BIN, "-m", MODEL, "--serve", "-c", CTX, "-ngl", "99", "--block", BLOCK]
     p = subprocess.Popen(cmd, env=ENV, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=open("/content/bd.log", "wb"), text=True, bufsize=1,
                          start_new_session=True)
