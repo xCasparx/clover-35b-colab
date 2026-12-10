@@ -785,3 +785,13 @@ bd -m miniplus.gguf -ngl 99 -c 2048 --snapshot --block 3
 
 1. **启用 CUDA Graph**（不再设 `GGML_CUDA_DISABLE_GRAPHS=1`）—— +2%
 2. **`-c 2048`**（MiniPlus 下 4096 会 OOM）
+
+### CUDA Graph 已设为默认（2026-12-10 22:35）
+
+**`app/bd_server.py` / `app/start.sh` 本来就没设 `GGML_CUDA_DISABLE_GRAPHS`，
+所以服务默认就是开图的。**
+
+**但所有 `bench/*.py` 都硬编码禁用了它（历史遗留，早期图会频繁重捕获），
+导致测试数据比实际慢约 2%。已全部清理。**
+
+**现在测试和服务用的是同一套配置：graph 开、`-c 2048`、`--block 3`、MiniPlus。**

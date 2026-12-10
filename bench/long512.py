@@ -5,7 +5,6 @@ BD = "/content/bd"
 MP = "/content/models/miniplus.gguf"
 env = dict(os.environ)
 env["LD_LIBRARY_PATH"] = "/content/cs2/build/bin:/usr/local/cuda-13.0/compat"
-env["GGML_CUDA_DISABLE_GRAPHS"] = "1"
 P = "Explain_the_difference_between_a_list_and_a_tuple_in_Python"
 
 

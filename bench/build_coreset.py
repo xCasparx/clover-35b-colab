@@ -53,7 +53,6 @@ print(f"copied {n} libs", flush=True)
 LD = f"{DEST}:/usr/local/cuda-13.0/compat"
 env = dict(os.environ)
 env["LD_LIBRARY_PATH"] = LD
-env["GGML_CUDA_DISABLE_GRAPHS"] = "1"
 P = "Write_a_short_story_about_a_lighthouse_keeper"
 
 for blk in (2, 8, 32):

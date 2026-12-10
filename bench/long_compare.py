@@ -14,7 +14,6 @@ PROMPT = "Write_a_short_story_about_a_lighthouse_keeper"
 
 env = dict(os.environ)
 env["LD_LIBRARY_PATH"] = LD
-env["GGML_CUDA_DISABLE_GRAPHS"] = "1"
 
 
 def max_run(w):

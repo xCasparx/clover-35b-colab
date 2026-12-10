@@ -19,7 +19,6 @@ PROMPT = "def_quicksort(arr):\n    \"\"\"Sort_a_list_in_place_using_quicksort.\"
 
 env = dict(os.environ)
 env["LD_LIBRARY_PATH"] = LD
-env["GGML_CUDA_DISABLE_GRAPHS"] = "1"
 
 
 def diversity(t):
