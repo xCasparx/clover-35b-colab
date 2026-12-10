@@ -28,7 +28,8 @@
 | --- | --- |
 | `docs/SUMMARY.md` | **完整总结**：结论、三条硬约束、两个真 bug、全部实验数据 |
 | `docs/TODO.md` | **下一步**（换卡跑更高精度 / 大块提速） |
-| `docs/BD-STAGE4.md` | 块扩散的逐阶段实验记录（1~16 阶段，含所有失败尝试） |
+| `docs/BD-STAGE4.md` | 块扩散实验索引（NanoPlus 阶段，516 行，含所有数据与失败清单） |
+| `docs/archive/BD-STAGE4-full.md` | 同一份的完整叙述版（3132 行，含当时的推理过程） |
 | `docs/PERF.md` | 自回归路径的性能剖析（kernel 清单、融合分析） |
 | `app/bd.cpp` | 自己实现的块扩散解码器（单文件 C++，走 llama.cpp API） |
 | `app/server.py` / `bd_server.py` | 聊天服务（OpenAI 兼容） |
