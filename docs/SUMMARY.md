@@ -653,3 +653,32 @@ accept 恒为 1，生成几个词就停。**
 b4 起每步提交 2 个以上，开始越过精度容限。**
 
 **注意：b3 上加强惩罚（rep1.5）或收紧阈值（joint 0.5）都会变差 —— 默认参数就是最优。**
+
+### 1024 token 验证
+
+**b3 默认在 1024 token 下仍然干净 —— 输出以完整 Python 代码块结尾：**
+
+```python
+single_tuple = ()
+single_list = ["hello"] # Brackets sufficient needed
+```
+
+**没有重复，代码块正确闭合。**
+
+**这是整个项目里第一个在 1000+ token 长度下保持质量的 BD 配置。**
+
+### 最终推荐（MiniPlus + T4）
+
+```bash
+bd -m miniplus.gguf -ngl 99 -c 2048 --snapshot --block 3
+# 28.47 tok/s，512 token / 324 词 / 无重复；1024 token 仍干净
+```
+
+| 目标 | 配置 | tok/s | 512 token 词数 |
+| --- | --- | ---: | ---: |
+| **推荐** | `--block 3` | **28.47** | **324（干净）** |
+| 最稳 | `--block 2` | 25.30 | 318（干净） |
+| 最快 | `--block 8 --rep-pen 2.0` | 37.50 | 173（尾部重复） |
+
+**从 NanoPlus 的 21.91 tok/s（343 词）到 MiniPlus b3 的 28.47 tok/s（324 词，1024 token 仍干净）：
+速度 +30%，长文本质量显著改善。**
