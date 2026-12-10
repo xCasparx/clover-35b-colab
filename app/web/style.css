@@ -428,3 +428,47 @@ input, textarea{ font-family:inherit; font-size:inherit; color:inherit; }
   .sidebar{ display:none; }
   .stream, .composer-wrap{ padding-inline:14px; }
 }
+
+/* ── 模式选择器（AR / BD·b2 / BD·b3）───────────────────────── */
+.mode-sel {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+.mode-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1;
+  padding: 6px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+  opacity: .62;
+  transition: background .16s ease, opacity .16s ease, box-shadow .16s ease;
+  white-space: nowrap;
+}
+.mode-btn:hover { opacity: .88; }
+.mode-btn.active {
+  opacity: 1;
+  background: color-mix(in srgb, currentColor 16%, transparent);
+  box-shadow: 0 1px 2px rgb(0 0 0 / .18), inset 0 1px 0 rgb(255 255 255 / .06);
+  font-weight: 600;
+}
+.mode-btn:disabled { cursor: progress; opacity: .45; }
+.mode-sel.busy::after {
+  content: "";
+  width: 11px; height: 11px;
+  margin-left: 6px;
+  border-radius: 50%;
+  border: 1.6px solid currentColor;
+  border-top-color: transparent;
+  animation: spin .7s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }

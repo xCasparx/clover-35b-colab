@@ -133,9 +133,11 @@
             <svg viewBox="0 0 24 24" class="i"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
             搜索
           </button>
-          <button class="chip" id="diffBtn" data-on="0" title="区块扩散去噪（Block Diffusion）">
-            <span class="chip-dot"></span>擴散去噪
-          </button>
+          <div class="mode-sel" id="modeSel" role="group" aria-label="推理模式">
+            <button class="mode-btn" data-mode="ar" title="自回归：39 tok/s，最稳">AR</button>
+            <button class="mode-btn" data-mode="bd2" title="块扩散 b2：最保守，每步约 1 token">BD·b2</button>
+            <button class="mode-btn active" data-mode="bd3" title="块扩散 b3：速度/质量拐点">BD·b3</button>
+          </div>
           <button class="chip accent" id="thinkBtn" data-on="1">
             <span class="chip-dot"></span>深度思考<span class="chip-sep">·</span><span id="thinkLabel">标准</span>
           </button>

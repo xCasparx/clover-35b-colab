@@ -12,8 +12,8 @@ const state = {
   online: false,
   model: 'Clover-35B-A3B',
   think: true,
-  diffuse: false,
-  steps: 32,
+  mode: 'bd3',      // 'ar' | 'bd2' | 'bd3'
+  maxTokens: 512,
 };
 
 /* ── storage ─────────────────────────────────────────────── */
@@ -368,7 +368,7 @@ function setOnline(ok, detail) {
   }
 }
 async function health() {
-  if (state.diffuse) return true;   // 擴散模式用另一條後端，不查 AR
+  if (state.mode !== 'ar') return true;   // 擴散模式用另一條後端，不查 AR
   try {
     const r = await fetch('/api/health', { cache: 'no-store' });
     const j = await r.json();
@@ -401,6 +401,74 @@ input.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
 });
 
+
+/* ── 平滑渲染（感知流畅度）─────────────────────────────────────
+   块扩散一次定稿 2~3 个 token，后端是「一批一批」吐过来的。
+   如果每批到了就立刻整段重绘，视觉上会一跳一跳。
+   这里把到达的文本放进缓冲区，用 requestAnimationFrame 按稳定速率吐字：
+     · 积压越多，吐得越快（保证不会落后超过 maxLag 秒）
+     · 在词/标点边界切分，避免半个字抖动
+   实际生成速度没变，但观感是连续打字，而不是一块一块地蹦。       */
+class SmoothTyper {
+  constructor(render, opts = {}) {
+    this.render = render;
+    this.shown = '';
+    this.pending = '';
+    this.cps = opts.cps || 60;          // 基础速率：字符/秒
+    this.maxLag = opts.maxLag || 0.28;  // 允许的最大滞后（秒）
+    this.raf = null;
+    this.last = 0;
+    this.done = false;
+    this._waiters = [];
+  }
+  push(text) {
+    if (!text) return;
+    this.pending += text;
+    if (!this.raf) this._loop(performance.now());
+  }
+  _rate() {
+    // 要在一个 maxLag 窗口内消化完积压 -> 至少需要 backlog/maxLag 的速度
+    return Math.max(this.cps, this.pending.length / this.maxLag);
+  }
+  _take(n) {
+    // 尽量切在词边界，避免半个词闪一下
+    if (n >= this.pending.length) return this.pending.length;
+    const look = this.pending.slice(0, n + 10);
+    let cut = -1;
+    for (const ch of [' ', '\n', '。', '，', '、', '；', '：', '.', ',', ')', '）']) {
+      const i = look.lastIndexOf(ch);
+      if (i > cut) cut = i;
+    }
+    return cut > 0 ? cut + 1 : n;
+  }
+  _loop(now) {
+    const dt = Math.min(0.12, Math.max(0.001, (now - this.last) / 1000));
+    this.last = now;
+    if (this.pending) {
+      const n = this._take(Math.max(1, Math.round(this._rate() * dt)));
+      this.shown += this.pending.slice(0, n);
+      this.pending = this.pending.slice(n);
+      this.render(this.shown);
+    }
+    if (this.pending || !this.done) {
+      this.raf = requestAnimationFrame((t) => this._loop(t));
+    } else {
+      this.raf = null;
+      const ws = this._waiters.splice(0);
+      ws.forEach((fn) => fn(this.shown));
+    }
+  }
+  finish() {
+    this.done = true;
+    if (this.pending && !this.raf) this._loop(performance.now());
+    return this.drain();
+  }
+  drain() {
+    if (!this.pending && this.done && !this.raf) return Promise.resolve(this.shown);
+    return new Promise((res) => this._waiters.push(res));
+  }
+}
+
 async function send() {
   const text = input.value.trim();
   if (!text || state.busy) return;
@@ -423,41 +491,64 @@ async function send() {
 
   let content = '', reasoning = '', t0 = 0, t1 = 0;
 
+  // 思考内容直出（它本来就快），正文交给平滑器（避免一块一块地蹦）
+  const typer = new SmoothTyper((shown) => {
+    bodyEl.innerHTML = md(shown) + '<span class="caret"></span>';
+    toBottom();
+  });
   const paint = () => {
     if (reasoning && !thinkEl.open) thinkEl.hidden = false;
     thinkBody.textContent = reasoning;
     if (reasoning && !content) thinkEl.open = true;
-    bodyEl.innerHTML = md(content) + '<span class="caret"></span>';
-    toBottom();
   };
 
   try {
     /* ── 區塊擴散去噪模式 ─────────────────────────────── */
-    if (state.diffuse) {
-      tlabel.textContent = '擴散去噪中（首次切換要載入模型，約 1 分鐘）';
+    if (state.mode !== 'ar') {
+      tlabel.textContent = `擴散去噪中 · ${state.mode === 'bd2' ? 'b2' : 'b3'}（首次切換要載入模型，約 1 分鐘）`;
       bodyEl.innerHTML = '<span class="caret"></span>';
       const res = await fetch('/api/diffuse', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: text, steps: state.steps }),
+        body: JSON.stringify({ prompt: text, steps: state.maxTokens }),
       });
-      let j;
-      try { j = await res.json(); } catch { throw new Error('回應格式錯誤'); }
-      if (!res.ok || j.error) throw new Error(j.detail || j.error || ('http ' + res.status));
-      content = (j.text || '').trim() || '(沒有輸出)';
-      if (tlabel.isConnected) tlabel.remove();
-      if (j.thinking) {
-        thinkEl.hidden = false;
-        thinkEl.open = false;
-        thinkBody.textContent = j.thinking;
+      if (!res.ok || !res.body) throw new Error('http ' + res.status);
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+      let meta = null;
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const parts = buf.split('\n\n');
+        buf = parts.pop() || '';
+        for (const part of parts) {
+          const line = part.split('\n').find((l) => l.startsWith('data:'));
+          if (!line) continue;
+          const payload = line.slice(5).trim();
+          if (!payload || payload === '[DONE]') continue;
+          let j; try { j = JSON.parse(payload); } catch { continue; }
+          if (j.error) throw new Error(j.error);
+          if (j.delta) {
+            if (!t0) { t0 = performance.now(); tlabel?.remove(); }
+            content += j.delta;
+            typer.push(j.delta);
+            t1 = performance.now();
+          }
+          if (j.done) meta = j;
+        }
       }
+      await typer.finish();
+      content = content.trim() || '(沒有輸出)';
       bodyEl.innerHTML = md(content);
       c.msgs.push({ role: 'assistant', content });
       save();
       finishMsg(node, content);
-      if (j.seconds) {
-        $('#rateLabel').textContent = `${j.seconds}s · ${j.steps || ''}步`;
-        $('#connLabel').textContent = '擴散模式';
+      if (meta) {
+        const rate = meta.tokens && meta.seconds ? (meta.tokens / meta.seconds).toFixed(1) : '?';
+        $('#rateLabel').textContent = `${meta.seconds}s · ${rate} tok/s`;
+        $('#connLabel').textContent = state.mode === 'bd2' ? '擴散 b2' : '擴散 b3';
       }
       return;
     }
@@ -492,6 +583,7 @@ async function send() {
         if (d.content) {
           if (!t0) { t0 = performance.now(); tlabel?.remove(); }
           content += d.content;
+          typer.push(d.content);
         }
         if (d.content || d.reasoning_content) { t1 = performance.now(); paint(); }
       }
@@ -539,33 +631,56 @@ $('#searchInput').addEventListener('input', renderConvs);
 document.querySelectorAll('.sug').forEach((b) => {
   b.onclick = () => { input.value = b.dataset.p; autoGrow(); input.focus(); };
 });
-$('#diffBtn').onclick = async () => {
-  state.diffuse = !state.diffuse;
-  const btn = $('#diffBtn');
-  btn.dataset.on = state.diffuse ? '1' : '0';
-  btn.classList.toggle('accent', state.diffuse);
-  const tb = $('#thinkBtn');
-  tb.disabled = state.diffuse;
-  tb.style.opacity = state.diffuse ? 0.45 : 1;
-
-  if (state.diffuse) {
-    $('#rateLabel').textContent = '擴散 · 32步';
-    $('#connLabel').textContent = '擴散模式';
-    $('#whoSub').textContent = '本地 · 擴散去噪';
-    $('#banner').hidden = true;
-  } else {
-    $('#rateLabel').textContent = 'T4';
-    $('#connLabel').textContent = '切換中…';
-    // 兩個後端搶同一張卡，切回對話模式要重新載入 AR 服務
-    try {
-      await fetch('/api/mode', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: 'ar' }),
-      });
-    } catch {}
-    health();
-  }
+/* ── 模式选择：AR / BD·b2 / BD·b3 ─────────────────────────── */
+const MODE_META = {
+  ar:  { rate: 'T4', conn: '自回归', who: '本地 · 自回归', label: 'AR' },
+  bd2: { rate: 'T4', conn: '擴散 b2', who: '本地 · 擴散 b2', label: 'BD·b2' },
+  bd3: { rate: 'T4', conn: '擴散 b3', who: '本地 · 擴散 b3', label: 'BD·b3' },
 };
+
+function paintMode() {
+  document.querySelectorAll('.mode-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.mode === state.mode);
+  });
+  const m = MODE_META[state.mode] || MODE_META.bd3;
+  $('#connLabel').textContent = m.conn;
+  $('#whoSub').textContent = m.who;
+  // AR 支持深度思考；扩散不支持（模型没有 thinking 通道）
+  const tb = $('#thinkBtn');
+  const off = state.mode !== 'ar';
+  tb.disabled = off;
+  tb.style.opacity = off ? 0.45 : 1;
+}
+
+async function setMode(mode) {
+  if (mode === state.mode || state.busy) return;
+  state.mode = mode;
+  paintMode();
+  const sel = $('#modeSel');
+  sel.classList.add('busy');
+  document.querySelectorAll('.mode-btn').forEach((b) => (b.disabled = true));
+  $('#connLabel').textContent = '切換中…（載入模型約 1 分鐘）';
+  try {
+    const r = await fetch('/api/mode', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!j.ok) throw new Error(j.error || 'switch failed');
+    $('#connLabel').textContent = (MODE_META[mode] || {}).conn || mode;
+  } catch (e) {
+    $('#connLabel').textContent = '切換失敗：' + e.message;
+  } finally {
+    sel.classList.remove('busy');
+    document.querySelectorAll('.mode-btn').forEach((b) => (b.disabled = false));
+  }
+}
+
+document.querySelectorAll('.mode-btn').forEach((b) => {
+  b.onclick = () => setMode(b.dataset.mode);
+});
+paintMode();
+
 $('#thinkBtn').onclick = () => {
   state.think = !state.think;
   const btn = $('#thinkBtn');

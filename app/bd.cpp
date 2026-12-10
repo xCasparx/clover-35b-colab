@@ -52,6 +52,7 @@ static bool   g_cur_causal = true;   // 当前上下文的注意力是否因果
 static int    g_accept_exact = 1;  // 1=严格匹配(默认) 0=阈值规则 p>=min(ratio, delta*e^-H)
 static float  g_accept_ratio = 1.0f;
 static float  g_accept_delta = 0.6f;
+static int    g_stream = 0;      // --stream：每块定稿后立刻把新 token 输出成一行 JSON
 static int    g_preview = 0;      // --preview：非因果注意力（启用预览路径的块内双向）
 static int    g_force_causal = 0;  // --causal：强制因果注意力（关闭预览路径的块内双向）
 static int    g_rep_throttle = 0;  // --rep-throttle：检测到重复就本步只提交 1 个
@@ -645,12 +646,29 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
         }
 
         // ── 3) 收下被接受的 token
+        const size_t out_n0 = out.size();
         bool eog = false;
         for (int i = 0; i < accept && (int) out.size() < n_predict; ++i) {
             if (llama_vocab_is_eog(E.vocab, blk[i])) { eog = true; break; }
             out.push_back(blk[i]);
             if (blk[i] < (int) hist.size()) hist[blk[i]]++;
             seq.push_back(blk[i]);
+        }
+        // --stream：本块刚定稿的 token 立刻吐出去（一行 JSON），让前端能边生成边显示。
+        // 这是「感知流畅度」的关键：块扩散一次产 2~3 个 token，成批到达；
+        // 前端拿到后按固定速率平滑输出，就不会有一卡一卡的感觉。
+        if (g_stream && out.size() > out_n0) {
+            std::string piece;
+            char pb[256];
+            for (size_t k = out_n0; k < out.size(); ++k) {
+                int n = llama_token_to_piece(E.vocab, out[k], pb, sizeof pb, 0, true);
+                if (n > 0) piece.append(pb, n);
+            }
+            if (!piece.empty()) {
+                std::string js = "{\"t\":\"" + json_escape(piece) + "\"}\n";
+                fwrite(js.data(), 1, js.size(), stdout);
+                fflush(stdout);
+            }
         }
         // 新的 bonus：第一个未被接受位置的预测。被拒位置不浪费，
         // 下一块直接用它当第 0 位（FastLLM 的做法）。
@@ -843,6 +861,7 @@ int main(int argc, char ** argv) {
         else if (a == "--rep-throttle") g_rep_throttle = 1;
         else if (a == "--causal") g_force_causal = 1;
         else if (a == "--preview") g_preview = 1;
+        else if (a == "--stream") g_stream = 1;
         else if (a == "--accept-threshold") g_accept_exact = 0;
         else if (a == "--accept-ratio") g_accept_ratio = std::stof(next());
         else if (a == "--accept-delta") g_accept_delta = std::stof(next());
@@ -893,6 +912,9 @@ int main(int argc, char ** argv) {
         bool ok = generate(E, std::string(line, len), n_predict, txt, nt, ns, sec, nb);
         if (!ok) {
             printf("{\"error\":\"generate_failed\"}\n");
+        } else if (g_stream) {
+            // 流式模式：文本已经逐块吐过了，这里只发结束标记 + 统计
+            printf("{\"done\":1,\"tokens\":%d,\"steps\":%d,\"seconds\":%.2f}\n", nt, ns, sec);
         } else {
             printf("{\"text\":\"%s\",\"tokens\":%d,\"steps\":%d,\"seconds\":%.2f}\n",
                    json_escape(txt).c_str(), nt, ns, sec);
