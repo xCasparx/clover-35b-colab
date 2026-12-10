@@ -315,3 +315,65 @@ llama_get_logits_ith(ctx, seq.size() + i);     // ← 快照路径下越界 -> N
 ### 保留还是回滚
 
 **保留（与官方设计一致，不损害任何指标），但不再作为优化方向。**
+
+---
+
+## 十二、coreset 实测：也无效（2026-12-10 19:25）
+
+### 先修了一个真 bug：GGUF 键名不匹配
+
+**GGUF 里其实**有** coreset 的键：**
+
+```
+clover_moe.block_coreset_enabled bool = true
+clover_moe.block_coreset_top_p f32  = 0.900000
+```
+
+**但 `llama-arch.cpp:266` 找的是 `%s.moe_block_coreset_enabled` —— 多了 `moe_` 前缀。**
+
+**→ 键名不匹配 → `hparams.clover_coreset` 永远是 false → `build_clover_coreset` 是死代码。**
+
+**正确修法（未提交，需重编）：把 arch 里的键名改成 `%s.block_coreset_enabled`。**
+
+### 编译可行性（重要经验）
+
+**全量 CUDA 编译在 Colab 2 核上不可行**：45 分钟只到 13%，按此推算要 1.5~2 小时。
+
+**可行的办法：`-DGGML_CUDA=OFF` 只编 libllama（7 分钟），
+替换 `libllama.so`，CUDA 后端会通过动态加载继续工作。**
+
+```bash
+cmake -S /tmp/src -B /tmp/src/bn -DGGML_CUDA=OFF -DLLAMA_CURL=OFF \
+  -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
+cmake --build /tmp/src/bn -j2 --target llama      # 7 分钟
+cp /tmp/src/bn/bin/libllama.so /content/cs2/build/bin/
+```
+
+**实测：`ggml_cuda_init: found 1 CUDA devices`，`-ngl 99` 正常工作，b2 质量不变（412 词）。**
+
+### coreset 的效果
+
+**注意：coreset 只在 `!cparams.causal_attn`（预览模式）下执行。
+因果模式下 `clover_router_masked` 节点数是 0。**
+
+**强制启用 coreset + preview：**
+
+| 配置 | tok/s | p50 | 词数 | 最长连续重复 | 尾部 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| b8 pv s1 | 49.38 | 1 | 471 | **471** | `immutable immutable ...` |
+| b16 pv s1 | **75.61** | 1 | 495 | **424** | `tuple tuple ...` |
+| b16 pv 阈值 | 64.93 | 1 | 495 | 424 | `tuple tuple ...` |
+| b32 pv 阈值 | 77.64 | 2 | 32 | 32 | `fundamental ...` |
+
+**全部退化。coreset 对质量没有帮助。**
+
+### 至此，四条路全部走完
+
+| 尝试 | 结论 |
+| --- | --- |
+| bonus（块首放真实 token） | 无效 |
+| coreset（整块共享专家） | 无效 |
+| preview（块内双向） | 快（75 tok/s）但退化 |
+| s2d2（AR 验证） | 验证器有 bug，修后表现异常 |
+
+**唯一的可靠配置仍是 `--block 2` 因果模式：22~25 tok/s，412 词连贯。**
