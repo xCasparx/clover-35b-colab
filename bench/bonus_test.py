@@ -25,10 +25,10 @@ def max_run(w):
 
 
 CASES = [
-    ("b2 阈值", ["--block", "2"]),
-    ("b2 steps1", ["--block", "2", "--steps", "1"]),
-    ("b4 steps1", ["--block", "4", "--steps", "1"]),
-    ("b8 steps1", ["--block", "8", "--steps", "1"]),
+    ("b8 pv s1", ["--block", "8", "--preview", "--steps", "1"]),
+    ("b16 pv s1", ["--block", "16", "--preview", "--steps", "1"]),
+    ("b16 pv 阈值", ["--block", "16", "--preview"]),
+    ("b32 pv 阈值", ["--block", "32", "--preview"]),
 ]
 
 for label, args in CASES:
