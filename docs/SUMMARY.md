@@ -5,6 +5,28 @@
 
 ---
 
+## 目录
+
+- 一、结论（NanoPlus 阶段，已被第十八节部分推翻）
+- 二、为什么（三条硬约束）
+- 三、今天修的两个真 bug
+- 四、试过但无效的（有数据）
+- 五、外部对照
+- 九、重要更正（2026-12-10 00:55）：s2d2 的「质量保证」是假的
+- 十、受控实验：长输出退化归因（推翻模型卡的说法）
+- 十一、bonus 机制实测：无效（2026-12-10 18:20）
+- 十二、coreset 实测：也无效（2026-12-10 19:25）
+- 十三、s2d2 修复完成（2026-12-10 20:10）
+- 十四、提速尝试：`--refresh-every` 反而慢 7 倍（2026-12-10 20:25）
+- 十五、精度对 BD 质量的影响（2026-12-10 20:35）
+- 十六、精度假设得到验证：MiniPlus (3.41bpw) vs NanoPlus (2.9bpw)
+- 十七、MiniPlus 参数调优（2026-12-10 21:20）
+- 十八、block=3 是最优配置（2026-12-10 21:30）
+- 十九、b3 的时间分解与上下文实验（2026-12-10 22:10）
+- 二十、单次前向成本的真因（2026-12-10 22:35）
+
+---
+
 ## ⚠️ 阅读说明（重要）
 
 **本文档按时间顺序记录，中间换过模型 —— 后面的结论会覆盖前面的。**
@@ -87,12 +109,8 @@ N=16 → 33.6（实测 56，因块内并行度更高）
 
 ### bug 1：预览路径从未启用（重大）
 
-```cpp
-// llama-context.cpp:319
-cparams.causal_attn = params.attention_type == LLAMA_ATTENTION_TYPE_CAUSAL;
-```
-
-`bd.cpp` 没设 `attention_type` → 默认 CAUSAL → **块内双向从未生效**。
+**根因**：`llama-context.cpp:319` 的 `cparams.causal_attn = (attention_type == CAUSAL)`，
+而 `bd.cpp` 没设 `attention_type` → 默认 CAUSAL → **块内双向从未生效**。
 
 **证据**：`--causal` 与默认输出完全相同（24.54 vs 24.15）。
 
@@ -101,16 +119,11 @@ cparams.causal_attn = params.attention_type == LLAMA_ATTENTION_TYPE_CAUSAL;
 
 ### bug 2：coreset 是死代码
 
-```cpp
-// llama-arch.cpp:266 定义了键名
-{ LLM_KV_CLOVER_CORESET_ENABLED, "%s.moe_block_coreset_enabled" },
-// 但 llama-model.cpp 里从来没有 get_key() 读它
-```
+**根因**：GGUF 里的键是 `clover_moe.block_coreset_enabled`，
+而 `llama-arch.cpp:266` 找的是 `%s.moe_block_coreset_enabled` —— **多了 `moe_` 前缀**。
+键名不匹配 → 值永远读不到 → `build_clover_coreset()`（1080 节点，占整图 21%）是死代码。
 
-`hparams.clover_coreset` 永远是默认 `false`，`build_clover_coreset()`
-（27 个算子 x 40 层 = 1080 节点，占整图 21%）永远不执行。
-
-**影响未验证**（重编 llama.cpp 需要 40+ 分钟，两次都在编译中被服务器回收）。
+**后来验证了影响：强制启用后质量不变（见第十二节）。**
 
 ---
 
@@ -150,77 +163,9 @@ cparams.causal_attn = params.attention_type == LLAMA_ATTENTION_TYPE_CAUSAL;
 
 ---
 
-## 六、可交付的配置
-
-```bash
-# 推荐：质量优先，长输出可靠
-bd -m clover.gguf -ngl 99 -c 4096 --snapshot --block 2
-# 24.5 tok/s
-
-# 短输出快速模式（<200 token，如代码补全）
-bd -m clover.gguf -ngl 99 -c 4096 --snapshot --block 16 --preview
-# 56.4 tok/s = AR 的 1.44x
-```
-
----
-
-## 七、如果要继续
-
-**最值得做的两件事：**
-
-1. **验证 coreset 的影响**（需要重编 llama.cpp，40+ 分钟）
-   补上 `ml.get_key(LLM_KV_CLOVER_CORESET_ENABLED, hparams.clover_coreset, false)`
-   并让 GGUF 带上该键。coreset 让整块共享专家集合，理论上能提升块内一致性。
-
-2. **查长输出乱码的真因**
-   短输出连贯、长输出乱码，说明状态在长序列上漂移。
-   最可能是因果/非因果切换时 KV 的一致性 —— 非因果解码写入的 mask 位置 KV，
-   与因果刷新重算的 KV 是否真正一致。
-
-**不值得再做的**：调阈值、调惩罚、调温度、换 matmul 引擎、算子融合 —— 都有数据证明上限很低。
-
----
-
-## 八、补充（2026-12-10 00:35）：preview + s2d2 是最佳可靠配置
-
-**把「预演（块内双向）」和「AR 验证」组合起来，质量由验证器保证：**
-
-| 配置 | tok/s | p50 步 | 400 token 输出 |
-| --- | ---: | ---: | --- |
-| b2 基线（因果） | 25.72 | 1 | 干净 |
-| b8 pv s2d2 | 16.78 | 4 | 干净（`right = [x for x in arr if x > pivot]`） |
-| **b16 pv s2d2** | **29.92** | 4 | **干净**（`pivot = arr[len(arr)//2] left = [x for x in arr if x < pivot]`） |
-| b16 pv s2d2 ds2 | 46.42 | 4 | 崩（4 词） |
-
-**`b16 preview + s2d2` 是今天唯一「既快又稳」的配置：**
-- **29.92 tok/s**，比 b2 基线（25.72）快 **16%**
-- **400 token 完全干净**，因为验证器只接受与 AR argmax 一致的前缀
-- 质量是**构造性保证**的，不是靠调参
-
-**机制**：草稿用块内双向（preview）一次出 16 个；验证用因果 AR 逐位比对，
-遇到第一个不一致就截断；接受的前缀必然等于 AR 自己会生成的 token。
-
-**代价**：草稿器仍受「每步 2 个」限制 → p50=4 步 → 每块 5 次前向（4 草稿 + 1 验证）。
-`--draft-steps 2` 想省步数会直接崩，说明草稿步数不能压。
-
-**这是推荐的默认配置**（替代之前的 b2 因果）。
-
-### 边界（实测）
-
-| 长度 | 配置 | 结果 |
-| ---: | --- | --- |
-| 400 | b16 pv s2d2 | 干净（`right = [x for x in arr if x > pivot]`） |
-| **512** | **b16 pv s2d2** | **前 4 项结构完整，末行崩成 `remove1111...`** |
-
-**可靠区间约 400 token。超过后仍会在末尾出现 token 级循环。**
-
-注意：验证器保证「接受的 token 等于 AR 会生成的 token」，
-但 AR 本身在长序列末尾也可能进入循环 —— 所以这是**模型**的长程问题，
-不是解码器的问题（同样的提示用纯 AR 跑到 512 token 也会有类似倾向）。
-
----
-
 ## 九、重要更正（2026-12-10 00:55）：s2d2 的「质量保证」是假的
+
+**（此前曾以为 `b16 preview + s2d2 = 29.9 tok/s，400 token 无退化` 是最优 —— 本节证明那是假的。）**
 
 ### 发现：验证器的 logits 索引错误（已修）
 
