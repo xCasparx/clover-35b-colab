@@ -14,11 +14,11 @@ if not os.path.exists(f"{B}/llama-server"):
     sh(f"tar xzf /tmp/b.tgz -C {B}")
 print("   ", sh(f"ls {B} | wc -l")[1].strip(), "files", flush=True)
 
-print("[2] model 12.5GB", flush=True)
+print("[2] model 13.7GB (MiniPlus)", flush=True)
 os.makedirs("/content/models", exist_ok=True)
-G = ("https://huggingface.co/IsValorum/Clover-35B-A3B-Preview-APEX-I-NanoPlus-V2.1-GGUF"
-     "/resolve/main/Clover-35B-A3B-Preview.APEX-I-NanoPlus-V2.1.gguf")
-if not os.path.exists("/content/models/clover.gguf") or os.path.getsize("/content/models/clover.gguf") < 12e9:
+G = ("https://huggingface.co/IsValorum/Clover-35B-A3B-Preview-APEX-I-MiniPlus-V2.1-GGUF"
+     "/resolve/main/Clover-35B-A3B-Preview.APEX-I-MiniPlus-V2.1.gguf")
+if not os.path.exists("/content/models/clover.gguf") or os.path.getsize("/content/models/clover.gguf") < 13.5e9:
     for i in range(3):
         sh(f"curl -L --fail --retry 3 -C - -o /content/models/clover.gguf '{G}'", 3600)
         sz = os.path.getsize("/content/models/clover.gguf") if os.path.exists("/content/models/clover.gguf") else 0
@@ -47,12 +47,12 @@ rc, out = sh(f"g++ {CFLAGS} -std=c++17 /tmp/repo/app/bd.cpp -I/tmp/src/ggml/incl
              f"-L{B} -lllama -lggml -lggml-base -lggml-cpu -Wl,-rpath,{B} -o /content/bd", 600)
 print("    rc=", rc, "OK" if rc == 0 else out[-500:], flush=True)
 
-print("[5] quality: 512 tok, block 32 vs 8", flush=True)
+print("[5] quality: 400 tok, block 3 vs 8", flush=True)
 LD = f"{B}:/usr/local/cuda-13.0/compat"
 P = "Write a short story about a lighthouse keeper who finds a message in a bottle."
-for blk in (32, 8):
+for blk in (3, 8):
     r = subprocess.run(f"LD_LIBRARY_PATH={LD} /content/bd -m /content/models/clover.gguf -ngl 99 "
-                       f"-c 4096 -p \"{P}\" -n 512 --snapshot --thresh 0.80 --block {blk}",
+                       f"-c 4096 -p \"{P}\" -n 512 --snapshot --block {blk}",
                        shell=True, capture_output=True, text=True, timeout=2400)
     m = re.search(r"\[bd\] (\d+) tokens, (\d+) blocks, (\d+) steps, ([\d.]+)s, ([\d.]+) tok/s", r.stderr)
     t = r.stdout.strip()
