@@ -9,7 +9,7 @@
 
 ## 一句话结论
 
-**自回归（AR）在 T4 上是 39 tok/s。**
+**自回归（AR）在 T4 上是 39 tok/s**（NanoPlus 实测；MiniPlus 的 AR 基线尚未测，见 TODO）。
 
 **块扩散（BD）当前最优：`MiniPlus (3.41bpw) + --block 3`，29~32 tok/s（AR 的 0.75~0.82x），
 512 token / 1024 token 都无退化。**

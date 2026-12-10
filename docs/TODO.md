@@ -45,9 +45,13 @@ bd -m clover.gguf -ngl 99 -c 2048 --snapshot --block 3
 2. **或者** 用官方路径：SGLang + H200（官方 450 tok/s）
 
 **在 T4 上能做的只剩打磨：**
-- 用 `long_compare.py` 对更多提示词做质量回归
-- 试 `--block 3` 配不同的 `--rep-pen`（1.0~1.2 之间微调）
-- 把 `--serve` 模式跑通并压测（多轮对话的增量 prefill）
+
+1. **补测 MiniPlus 的 AR 基线**（`--block 1` 或 llama-server）
+   —— 现在 README 里的「BD 0.75~0.82x AR」是拿 MiniPlus 的 BD 比 NanoPlus 的 AR，
+   属于跨模型比较，**偏保守但不严谨**。补测后才知道真实比值。
+2. 用 `long_compare.py` 对更多提示词做质量回归（现在只测了一个提示词）
+3. 试 `--block 3` 配 `--rep-pen` 1.0~1.2 微调
+4. 把 `--serve` 模式跑通并压测（多轮对话的增量 prefill）
 
 ---
 
