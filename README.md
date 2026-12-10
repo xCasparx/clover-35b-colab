@@ -11,10 +11,14 @@
 
 **自回归（AR）在 T4 上是 39 tok/s**（NanoPlus 实测；MiniPlus 的 AR 基线尚未测）。
 
-**块扩散（BD）当前最优：MiniPlus (3.41bpw) + `--block 3`，29~32 tok/s，512 / 1024 token 都无退化。**
+**块扩散（BD）当前最优：MiniPlus (3.41bpw) + `--block 2`，24 tok/s，4 个提示词全部正常
+（最长实测 2048 token / 1206 词仍干净）。**
+
+**`--block 3` 能到 31 tok/s，但只有 2/4 提示词正常** —— 长文散文（技术解释、故事）会退化成
+`plain` / `ara` 循环。详见 [SUMMARY.md 第二十一节](docs/SUMMARY.md)。
 
 **关键结论：BD 的质量瓶颈是权重精度。** 2.9bpw 的 NanoPlus 在 block=4 就崩（275 次连续重复）；
-3.41bpw 的 MiniPlus 在 block=3 上 1024 token 仍干净。
+3.41bpw 的 MiniPlus 让 block=2/3 变得可用。
 
 > 完整数据、机制分析、外部对照 → **[docs/SUMMARY.md](docs/SUMMARY.md)**
 
@@ -84,11 +88,11 @@
 # 1. 新服务器上先部署（拉二进制 + 模型 + 编译 bd）
 python3 bench/redeploy.py
 
-# 2. 推荐配置（MiniPlus + b3）
+# 2. 推荐配置（MiniPlus + b2：唯一 4/4 可靠的档位）
 LD_LIBRARY_PATH=/content/cs2/build/bin:/usr/local/cuda-13.0/compat \
   /content/bd -m /content/models/clover.gguf -ngl 99 -c 2048 \
-  -p "写一个快排" -n 512 --snapshot --block 3
-# 300 token: 31.9 tok/s | 512 token: 29.1 tok/s | 1024 token: 仍干净
+  -p "写一个快排" -n 512 --snapshot --block 2
+# 24 tok/s | 1024 token: 684 词干净 | 2048 token: 1206 词干净
 
 # 注意：-c 4096 会 OOM（MiniPlus 13.74 GiB 已占满 T4）
 ```
@@ -103,14 +107,18 @@ python3 app/bd_server.py        # 环境变量 CLOVER_MODEL / CLOVER_BLOCK / CLO
 
 ## 性能速查
 
-| 配置 | tok/s | 输出质量 |
+| 配置 | tok/s | 可靠性（4 提示词 × 1024 token） |
 | --- | ---: | --- |
-| AR（llama-server，NanoPlus） | 39.0 | 好 |
-| **BD `--block 3`（MiniPlus，推荐）** | **29.1~31.9** | **1024 token 仍干净** |
-| BD `--block 2` | 24.4~25.3 | 最稳（512 token / 403 词） |
+| AR（llama-server） | 39.0 | 稳定 |
+| **BD `--block 2`（推荐）** | **24** | **4/4，2048 token / 1206 词仍干净** |
+| BD `--block 3` | 31 | **2/4**（技术解释、故事退化成 `plain`/`ara` 循环） |
 | BD `--block 8 --rep-pen 2.0` | 37.5 | 162 词后开始重复 |
 | BD `--block 16 --preview` | 56.4 | 只在 <200 token 可用 |
 | BD `--block 8 --s2d2` | 9.2 | 严格等于 AR 输出 |
+
+**判断 BD 是否退化，不能用词数或 4-gram 多样性** —— `plainplainplain` 没有空格（词数极低）
+且 4-gram 各不相同（多样性 1.0）。**必须用字符级周期性**：尾部 600 字里存在 k 使
+`s[i]==s[i-k]` 的比例 > 0.8。
 
 **为什么不能更快**：单次前向 37ms 是「读一遍 3.4bpw 权重并解量化」的固定开销，
 **与批大小无关**。批越大每 token 越便宜（b3 = 12.3 ms/token，b8 = 6.9 ms/token），

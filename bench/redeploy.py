@@ -50,7 +50,7 @@ print("    rc=", rc, "OK" if rc == 0 else out[-500:], flush=True)
 print("[5] quality: 400 tok, block 3 vs 8", flush=True)
 LD = f"{B}:/usr/local/cuda-13.0/compat"
 P = "Write a short story about a lighthouse keeper who finds a message in a bottle."
-for blk in (3, 8):
+for blk in (2, 3):
     r = subprocess.run(f"LD_LIBRARY_PATH={LD} /content/bd -m /content/models/clover.gguf -ngl 99 "
                        f"-c 4096 -p \"{P}\" -n 512 --snapshot --block {blk}",
                        shell=True, capture_output=True, text=True, timeout=2400)
