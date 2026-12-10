@@ -245,9 +245,17 @@ static bool restore(Engine & E) {
 // 检测尾部是否有短周期重复：取最后 n 个 token，试周期 1..4，
 // 若某个周期连续重复 >= 3 次，返回该周期；否则返回 0。
 // 注意：不能用「置信度」判断重复 —— 重复是自我强化的，模型对它是高置信度的。
-static int tail_period(const std::vector<llama_token> & seq, int n, int max_period) {
+// 检测 seq 尾部是否出现「短周期重复」。
+// window = 回看多少个 token；max_period = 检查的最大周期。
+// 要求窗口内至少有 3 个完整周期才算重复。
+//
+// 修过的 bug：原实现把调用方的「开关值」当成 window 传进来（--rep-guard 1 → n=1），
+// 而函数开头 `if (n < 4) return 0` 让它直接返回 —— 所以 --rep-guard 从来没生效过。
+// 现在 window 由调用方按固定公式算，与开关值解耦。
+static int tail_period(const std::vector<llama_token> & seq, int window, int max_period) {
     const int len = (int) seq.size();
-    if (len < n || n < 4) return 0;
+    const int n = window < 12 ? 12 : window;
+    if (len < n) return 0;
     const int base = len - n;
     for (int p = 1; p <= max_period; ++p) {
         if (n < p * 3) continue;
@@ -750,7 +758,7 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
         // ── 重复守卫：尾部出现短周期重复就回滚这一块，加倍步数重做。
         // 只重试一次；重试成功则复位。代价只在退化时发生。
         if (g_rep_guard > 0 && !retried &&
-            tail_period(seq, g_rep_guard, 4) > 0) {
+            tail_period(seq, 16 * g_rep_guard, 6) > 0) {
             fprintf(stderr, "[bd] repetition detected at block %d, retrying with %dx steps\n",
                     blocks, cap_boost * 2);
             out.resize(out_before);
