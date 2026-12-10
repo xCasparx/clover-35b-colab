@@ -795,3 +795,16 @@ bd -m miniplus.gguf -ngl 99 -c 2048 --snapshot --block 3
 导致测试数据比实际慢约 2%。已全部清理。**
 
 **现在测试和服务用的是同一套配置：graph 开、`-c 2048`、`--block 3`、MiniPlus。**
+
+### 开图后的实测（2026-12-10 22:45）
+
+| 配置 | 关图 | 开图 | 提升 |
+| --- | ---: | ---: | ---: |
+| b3 默认（512 token） | 28.47 | **29.09** | +2% |
+| b3 默认（300 token） | 31.36 | 31.88 | +2% |
+
+**b3 开图后：29.09 tok/s，324 词，最长重复 2，尾部 `# Lists allow mutable operations my_list = [1, 2,` 干净。**
+
+**顺带修正一个隐患：`bench/*.py` 里模型路径写的是 `miniplus.gguf`，
+但 `redeploy.py` 下载后存为 `clover.gguf` —— 新服务器上所有测试都会静默失败（输出空）。
+已统一为 `clover.gguf`。**
