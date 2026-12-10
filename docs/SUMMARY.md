@@ -377,3 +377,58 @@ cp /tmp/src/bn/bin/libllama.so /content/cs2/build/bin/
 | s2d2（AR 验证） | 验证器有 bug，修后表现异常 |
 
 **唯一的可靠配置仍是 `--block 2` 因果模式：22~25 tok/s，412 词连贯。**
+
+---
+
+## 十三、s2d2 修复完成（2026-12-10 20:10）
+
+### 两个真 bug，都是「静默失败」
+
+**bug 1：logits 索引越界**
+
+```cpp
+if (use_snap) decode_block(..., false, ...);   // 块从 batch 索引 0 开始
+else          decode_block(..., true,  ...);   // 块从 seq.size() 开始
+llama_get_logits_ith(ctx, seq.size() + i);     // 快照路径下越界 -> NULL
+if (!lg) continue;                              // 静默跳过 -> accept 恒为 block
+```
+
+**bug 2：比对位置差一位（更致命）**
+
+**因果路径是「位置 i 的 logits 预测 token i+1」。原代码比对 `blk[i]` vs `logits[i]`
+—— 位置 i 的输入就是 `blk[i]`，等于自己预测自己。**
+
+**调试输出证实：20 次比对全部 MISMATCH（`draft=248068 best=198`、`draft=2 best=228`…），
+accept 恒为 1，生成几个词就停。**
+
+**修复后：**
+
+```
+[v] pos=0 draft=198 best=198 accept | pos=1 draft=760 best=760 accept | pos=2 draft=1556 best=1556 accept
+```
+
+**草稿与验证器完全一致，接受率 80%（198/247）。**
+
+### 修复后的实测
+
+| 配置 | tok/s | 接受 | 词数 | 尾部 |
+| --- | ---: | ---: | ---: | --- |
+| b8 exact | 9.16 | 198/247 | 165 | `but they differ fundamentally in mutability, syntax, and intended use cases` **连贯** |
+| b8 阈值 | 11.66 | 213/238 | 156 | `_tuple_tuple = ( ) = ( )` **退化** |
+| b16 阈值 | 20.10 | 239/246 | 45 | `(333 mutability44` **退化** |
+
+### 结论：验证器修好了，但仍然不划算
+
+**exact 模式质量最好，但只有 9.16 tok/s（比 b2 因果的 22 慢一半）。**
+**原因是草稿器要多步去噪（p50=4~5 步）+ 1 次验证 + 1 次刷新 = 每块 7 次前向。**
+
+**阈值模式接受率更高（213/238、239/246），但质量崩 —— 因为它接受了 AR 不会产生的 token。**
+
+**这与 TSD 论文（arXiv 2609.15177）的论断一致：**
+**模型没被训练成「早期预测 = 最终提交」，所以放宽接受等于放进错 token。**
+**TSD 是训练方法（需要 69GB 权重 + 80GB 级 GPU），我们做不到。**
+
+**所以 s2d2 的定位：**
+- **正确性已修复（可复现、可验证）**
+- **但性能不如 `--block 2` 因果（22 tok/s）**
+- **适合「要严格等于 AR 输出」的场景，不适合追求速度**
