@@ -56,6 +56,7 @@ static int    g_preview = 0;      // --preview：非因果注意力（启用预�
 static int    g_force_causal = 0;  // --causal：强制因果注意力（关闭预览路径的块内双向）
 static int    g_rep_throttle = 0;  // --rep-throttle：检测到重复就本步只提交 1 个
 static int    g_pipeline = 0;   // --pipeline：把上一块的真实 token 一起解码，省掉 refresh
+static int    g_refresh_every = 1;  // --refresh-every N：每 N 块才刷新一次（摊薄刷新成本）
 static int    g_no_refresh = 0;  // --no-refresh：定稿后不重编（KV 里留 mask 的痕迹，实验用）
 static int    g_early_stop = 0;  // --early-stop N：argmax 连续 N 步不变就停止去噪（FLUNG 的做法）
 static float  g_rep_pen = 0.9f;  // --rep-pen P：近期出现过的 token 的 logit 惩罚
@@ -664,7 +665,13 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
         // 不做这一步的话，下一块的 restore 会退回旧状态，位置跳变 ->
         // "the tokens of sequence 0 in the input batch have inconsistent sequence positions"
         // 注意：不能 llama_memory_clear 之后全量重编 —— 那是 O(n)，块越小越亏。
-        if (g_pipeline) {
+        // 每 N 块才刷新：把刷新的固定成本摊到 N 个块上。
+        // 代价：中间块的状态带 mask 痕迹（只累积 N-1 块）。
+        const bool do_refresh = (g_refresh_every <= 1) || (blocks % g_refresh_every == 0);
+        if (!do_refresh) {
+            // 不刷新，但保持「状态可用」——下一块直接从当前状态继续解码
+            state_clean = true;
+        } else if (g_pipeline) {
             // 流水线模式：块内 mask 的 KV 会在下一块解码时被真实 token 覆盖，
             // 所以这里不做 refresh。递推状态继续前进（会带一点 mask 的痕迹）。
             state_clean = false;
@@ -815,6 +822,7 @@ int main(int argc, char ** argv) {
         else if (a == "--top-p") g_top_p = std::stof(next());
         else if (a == "--early-stop") g_early_stop = std::stoi(next());
         else if (a == "--no-refresh") g_no_refresh = 1;
+        else if (a == "--refresh-every") g_refresh_every = std::max(1, std::stoi(next()));
         else if (a == "--pipeline") g_pipeline = 1;
         else if (a == "--rep-throttle") g_rep_throttle = 1;
         else if (a == "--causal") g_force_causal = 1;
