@@ -307,6 +307,11 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
     g_submit_ms = 0; g_gpuwait_ms = 0; g_ref_submit_ms = 0; g_ref_wait_ms = 0;
     double t0 = now_ms();
 
+    // FastLLM 的 bonus 机制：上一轮被拒位置的采样结果，作为下一块的第 0 位。
+    // 这样块内第一个位置是【真实 token】而不是 mask —— 后面的 mask 能看到真实上下文，
+    // 而不是互相看 mask。这是它和我们最大的结构性差异。
+    llama_token bonus_tok = -1;
+
     int cap_boost = 1;      // 重试时加倍步数
     bool retried  = false;  // 本块是否已经重试过
     while ((int) out.size() < n_predict && (int) seq.size() + E.block <= E.n_ctx) {
@@ -318,6 +323,12 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
         // early-stop：argmax 连续 N 步不变就认定收敛，把剩余位置一起定稿（FLUNG-8B 的做法）
         std::vector<llama_token> prev_pred(E.block, MASK_ID);
         int stable = 0;
+        // 第 0 位放上一轮的 bonus（真实 token），不参与预测
+        if (bonus_tok >= 0) {
+            blk[0] = bonus_tok;
+            pending[0] = 0;
+            --left;
+        }
         std::vector<llama_token> pred(E.block, MASK_ID);
 
         const int step_cap = (E.s2d2 ? E.draft_steps : E.max_steps) * cap_boost;
@@ -591,6 +602,13 @@ static bool generate(Engine & E, const std::string & prompt, int n_predict,
             if (blk[i] < (int) hist.size()) hist[blk[i]]++;
             seq.push_back(blk[i]);
         }
+        // 新的 bonus：第一个未被接受位置的预测。被拒位置不浪费，
+        // 下一块直接用它当第 0 位（FastLLM 的做法）。
+        bonus_tok = -1;
+        if (!eog && accept < E.block && pred[accept] != MASK_ID) {
+            bonus_tok = pred[accept];
+        }
+
         if (eog) break;
 
         // 定稿后：丢掉块窗口的 KV、恢复递推状态、只重编刚提交的那几个 token。
