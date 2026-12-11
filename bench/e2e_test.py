@@ -57,30 +57,29 @@ req = urllib.request.Request("http://127.0.0.1:8889/api/diffuse",
 t0 = time.time()
 chunks, text, done = 0, "", None
 with urllib.request.urlopen(req, timeout=600) as h:
-    buf = b""
+    # 按行读（read(256) 会一直阻塞到攒够 256 字节，而每个 SSE 事件只有 ~30 字节）
     while True:
-        b = h.read(256)
-        if not b:
+        raw = h.readline()
+        if not raw:
             break
-        buf += b
-        while b"\n\n" in buf:
-            part, buf = buf.split(b"\n\n", 1)
-            line = part.decode(errors="ignore").strip()
-            if not line.startswith("data:"):
-                continue
-            pl = line[5:].strip()
-            if not pl or pl == "[DONE]":
-                continue
-            j = json.loads(pl)
-            if "delta" in j:
-                chunks += 1
-                text += j["delta"]
-                if chunks <= 3:
-                    print(f"   #{chunks} +{len(j['delta'])}字 @ {time.time()-t0:.1f}s", flush=True)
-            elif j.get("done"):
-                done = j
-            elif "error" in j:
-                print("   error:", j, flush=True)
+        line = raw.decode(errors="ignore").strip()
+        if not line.startswith("data:"):
+            continue
+        pl = line[5:].strip()
+        if not pl or pl == "[DONE]":
+            continue
+        j = json.loads(pl)
+        if "delta" in j:
+            chunks += 1
+            text += j["delta"]
+            if chunks <= 5:
+                print(f"   #{chunks} +{len(j['delta'])}字 @ {time.time()-t0:.1f}s", flush=True)
+        elif j.get("done"):
+            done = j
+            break
+        elif "error" in j:
+            print("   error:", j, flush=True)
+            break
 print(f"\n   收到 {chunks} 个增量块，{len(text)} 字，总耗时 {time.time()-t0:.1f}s", flush=True)
 print("   done:", done, flush=True)
 print("   文本尾部:", text.strip()[-90:], flush=True)
