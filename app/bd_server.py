@@ -150,7 +150,10 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
         self.send_header("X-Accel-Buffering", "no")
-        self.send_header("Connection", "keep-alive")
+        # 关键：没有 Content-Length 时用 keep-alive，浏览器/代理会一直等连接关闭，
+        # 导致流式内容被缓冲、界面迟迟不显示。改成 close，写完就断。
+        self.send_header("Connection", "close")
+        self.close_connection = True
         self.end_headers()
 
     def _sse(self, obj):
@@ -250,6 +253,11 @@ class H(BaseHTTPRequestHandler):
                     break
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
+            try:
+                self.wfile.flush()
+                self.connection.shutdown(1)
+            except Exception:
+                pass
 
     # ── AR 流式（转发 llama-server）────────────────────────────────────────
     def _chat(self, req):
@@ -282,6 +290,10 @@ class H(BaseHTTPRequestHandler):
                 self.wfile.flush()
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
+        try:
+            self.connection.shutdown(1)
+        except Exception:
+            pass
 
 
 def main():
