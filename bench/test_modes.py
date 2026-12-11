@@ -26,13 +26,21 @@ def stream(path, obj, label):
             if not pl or pl == "[DONE]":
                 continue
             j = json.loads(pl)
-            if "delta" in j:
+            # BD 走自定义格式 {"delta": "..."}；AR 转发的是 OpenAI 格式
+            # {"choices":[{"delta":{"content"/"reasoning_content": "..."}}]}
+            d = j.get("delta")
+            if d is None:
+                d = (j.get("choices") or [{}])[0].get("delta") or {}
+            if isinstance(d, str):
                 chunks += 1
-                text += j["delta"]
-            elif j.get("done"):
+                text += d
+            elif isinstance(d, dict) and (d.get("content") or d.get("reasoning_content")):
+                chunks += 1
+                text += d.get("content") or d.get("reasoning_content") or ""
+            if j.get("done"):
                 done = j
                 break
-            elif "error" in j:
+            if "error" in j:
                 print(f"   {label} error: {j}", flush=True)
                 return False
     el = time.time() - t0
