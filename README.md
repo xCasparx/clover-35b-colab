@@ -36,6 +36,17 @@
 | **自回归路径的剖析** | **[docs/PERF.md](docs/PERF.md)** | kernel 分布、融合分析、39 tok/s 是怎么来的 |
 | **当时的完整推理过程** | [docs/archive/BD-STAGE4-full.md](docs/archive/BD-STAGE4-full.md) | 3132 行叙述版（含错误与自我更正） |
 
+### 直接上手
+
+| 我想… | 用什么 |
+| --- | --- |
+| 一键在 Colab 跑起来 | [Clover-T4-一键启动.ipynb](Clover-T4-一键启动.ipynb)（3 个单元：部署 → 启动 → 状态） |
+| 换服务器后重新部署 | `python3 bench/redeploy.py` |
+| 验证部署是否正常 | `python3 bench/verify_notebook.py`（逐单元跑 notebook） |
+| 测三档模式 | `python3 bench/test_modes.py` |
+| 测多提示词可靠性 | `python3 bench/reliability.py` |
+| 测 b2/b3 长上下文 | `python3 bench/verify_b2b3.py` |
+
 ### 直接跳转到具体问题
 
 | 问题 | 位置 |
