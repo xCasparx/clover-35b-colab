@@ -57,7 +57,7 @@ P = "Write_a_short_story_about_a_lighthouse_keeper"
 
 for blk in (2, 8, 32):
     cmd = ["/content/bd", "-m", "/content/models/clover.gguf", "-ngl", "99",
-           "-c", "4096", "-p", P, "-n", "192", "--snapshot", "--block", str(blk)]
+           "-c", "2048", "-p", P, "-n", "192", "--snapshot", "--block", str(blk)]
     r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=1800)
     toks = re.search(r"([\d.]+) tok/s", r.stderr)
     body = re.sub(r"</?think>", " ", r.stdout)

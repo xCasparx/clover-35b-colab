@@ -28,7 +28,7 @@ for label, args in (("b3 无守卫", ["--block", "3"]),
                     ("b3 +rep-guard1", ["--block", "3", "--rep-guard", "1"]),
                     ("b3 +rep-guard2", ["--block", "3", "--rep-guard", "2"])):
     for pname, prompt in CASES:
-        cmd = [BD, "-m", M, "-ngl", "99", "-c", "4096", "-p", prompt,
+        cmd = [BD, "-m", M, "-ngl", "99", "-c", "2048", "-p", prompt,
                "-n", "1024", "--snapshot"] + args
         r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=3600)
         t = re.search(r"([\d.]+) tok/s", r.stderr)

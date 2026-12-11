@@ -902,3 +902,34 @@ self.send_header("Connection", "keep-alive")   # ← 浏览器/代理一直等�
 - bug 2 只在**浏览器/代理**环境下出现，Python 直连 localhost 完全正常
 
 **必须真的在浏览器里点一遍。**
+
+### 收尾时的两个连带 bug（2026-12-11 22:00）
+
+**跑 notebook 验证时，部署自检报 `chars: 0` —— 追下去发现同一个坑还有两处：**
+
+| 位置 | 问题 |
+| --- | --- |
+| `bench/redeploy.py` 的质量自检 | 用 `-c 4096`，MiniPlus 下 OOM → 每次部署都误报 FAILED |
+| `app/bd_server.py` 的 AR 模式 | 同样用 `-c 4096`，切到 AR 就 OOM |
+| `app/bd_server.py` 的 `/api/mode` | 默认值还写着 `bd3`（前端不传 mode 时走 b3） |
+
+**全部改成 `-c 2048` / `bd2`。修完后自检输出：**
+
+```
+===== block=2 =====  chars: 2201  ✓
+===== block=3 =====  chars: 2697  ✓
+```
+
+### notebook 最终验证
+
+**用 `bench/verify_notebook.py`（把每个代码单元抽出来依次执行）：**
+
+```
+共 3 个代码单元
+✅ 单元 1 通过（部署，跳过已存在部分）
+✅ 单元 2 通过（启动服务 + 打开界面）
+✅ 单元 3 通过（状态查询）
+NOTEBOOK_OK
+```
+
+**至此整合链路全部验证完毕：部署 → 启动 → 界面 → 模式切换 → 流式输出 → 自检。**

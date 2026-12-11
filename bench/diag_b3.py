@@ -8,7 +8,7 @@ env["LD_LIBRARY_PATH"] = "/content/cs2/build/bin:/usr/local/cuda-13.0/compat"
 P = "Write_a_detailed_technical_explanation_of_how_a_database_index_works"
 
 for label, args in (("b3", ["--block", "3"]), ("b2", ["--block", "2"])):
-    cmd = [BD, "-m", M, "-ngl", "99", "-c", "4096", "-p", P,
+    cmd = [BD, "-m", M, "-ngl", "99", "-c", "2048", "-p", P,
            "-n", "1024", "--snapshot"] + args
     r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=3600)
     raw = r.stdout

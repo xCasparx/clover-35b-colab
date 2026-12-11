@@ -35,7 +35,7 @@ def periodicity(s, tail=600):
 for label, args in (("b2", ["--block", "2"]), ("b3", ["--block", "3"])):
     print(f"\n########## {label} ##########", flush=True)
     for pname, prompt in PROMPTS:
-        cmd = [BD, "-m", M, "-ngl", "99", "-c", "4096", "-p", prompt,
+        cmd = [BD, "-m", M, "-ngl", "99", "-c", "2048", "-p", prompt,
                "-n", "1024", "--snapshot"] + args
         r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=3600)
         t = re.search(r"([\d.]+) tok/s", r.stderr)

@@ -31,7 +31,7 @@ def seg_div(w):
 for label, args in (("b2", ["--block", "2"]), ("b3", ["--block", "3"])):
     for n in (1024, 2048):
         try:
-            cmd = [BD, "-m", M, "-ngl", "99", "-c", "4096", "-p", P,
+            cmd = [BD, "-m", M, "-ngl", "99", "-c", "2048", "-p", P,
                    "-n", str(n), "--snapshot"] + args
             r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=3600)
             if r.returncode != 0:

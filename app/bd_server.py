@@ -87,7 +87,7 @@ def start_bd(block):
 def start_ar():
     stop_all()
     STATE["bd"] = None
-    cmd = [AR_BIN, "-m", MODEL, "-ngl", "99", "-c", "4096", "-fa", "on", "--jinja",
+    cmd = [AR_BIN, "-m", MODEL, "-ngl", "99", "-c", CTX, "-fa", "on", "--jinja",
            "--alias", "Clover-35B-A3B", "--host", "127.0.0.1", "--port", str(AR_PORT),
            "-t", "2", "--no-warmup"]
     subprocess.Popen(cmd, env=ENV, stdout=open("/content/ar.log", "wb"),
@@ -191,7 +191,7 @@ class H(BaseHTTPRequestHandler):
         req = self._body()
 
         if p == "/api/mode":
-            mode = (req.get("mode") or "bd3").lower()
+            mode = (req.get("mode") or "bd2").lower()
             with LOCK:
                 ok, m = switch(mode)
             self._json(200, {"ok": ok, "mode": m, "label": MODES.get(m, {}).get("label", m)})
