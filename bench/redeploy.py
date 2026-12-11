@@ -47,12 +47,12 @@ rc, out = sh(f"g++ {CFLAGS} -std=c++17 /tmp/repo/app/bd.cpp -I/tmp/src/ggml/incl
              f"-L{B} -lllama -lggml -lggml-base -lggml-cpu -Wl,-rpath,{B} -o /content/bd", 600)
 print("    rc=", rc, "OK" if rc == 0 else out[-500:], flush=True)
 
-print("[5] quality: 400 tok, block 3 vs 8", flush=True)
+print("[5] quality: 512 tok, block 2 vs 3（-c 2048，4096 会 OOM）", flush=True)
 LD = f"{B}:/usr/local/cuda-13.0/compat"
 P = "Write a short story about a lighthouse keeper who finds a message in a bottle."
 for blk in (2, 3):
     r = subprocess.run(f"LD_LIBRARY_PATH={LD} /content/bd -m /content/models/clover.gguf -ngl 99 "
-                       f"-c 4096 -p \"{P}\" -n 512 --snapshot --block {blk}",
+                       f"-c 2048 -p \"{P}\" -n 512 --snapshot --block {blk}",
                        shell=True, capture_output=True, text=True, timeout=2400)
     m = re.search(r"\[bd\] (\d+) tokens, (\d+) blocks, (\d+) steps, ([\d.]+)s, ([\d.]+) tok/s", r.stderr)
     t = r.stdout.strip()
