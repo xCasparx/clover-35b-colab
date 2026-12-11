@@ -105,9 +105,10 @@ def start_ar():
 
 
 def switch(mode):
-    mode = (mode or "bd3").lower()
+    # 默认 bd2：它是唯一 4/4 可靠的档位（b3 长文会退化）
+    mode = (mode or "bd2").lower()
     if mode not in MODES:
-        mode = "bd3"
+        mode = "bd2"
     if STATE["mode"] == mode and (
             (mode == "ar" and STATE["ar"]) or
             (mode != "ar" and STATE["bd"] and STATE["bd"].poll() is None)):
@@ -212,7 +213,7 @@ class H(BaseHTTPRequestHandler):
         with LOCK:
             bd = STATE["bd"]
             if not bd or bd.poll() is not None:
-                ok, _ = switch("bd3")
+                ok, _ = switch(STATE["mode"] or "bd2")
                 bd = STATE["bd"]
                 if not ok or not bd:
                     self._json(503, {"error": "bd not running"})
