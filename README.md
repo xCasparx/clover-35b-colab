@@ -89,6 +89,7 @@
 | `bench/build_coreset.py` | 重编 llama.cpp 强制启用 coreset（已验证无效，留档） |
 | `bench/upload_bin.py` | 把编译产物传到 GitHub release |
 | `bench/archive/` | 19 个一次性实验脚本（留档，不再维护） |
+| `archive/` | **旧架构**（SSH 隧道 + 本地壳 + 早期部署脚本），见其中 README |
 | `patches/` | 两个 llama.cpp 上游补丁（GDN fp16 for Turing、CUDA Graph 计时） |
 
 ---

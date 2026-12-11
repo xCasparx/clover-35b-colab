@@ -28,7 +28,7 @@ def max_run(w):
 for label, args in (("阈值(~1/步)", ["--block", "2"]),
                     ("steps=1(2/步)", ["--block", "2", "--steps", "1"])):
     cmd = [BD, "-m", "/content/models/clover.gguf", "-ngl", "99",
-           "-c", "4096", "-p", PROMPT, "-n", "512", "--snapshot"] + args
+           "-c", "2048", "-p", PROMPT, "-n", "512", "--snapshot"] + args
     r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=1800)
     out, err = r.stdout, r.stderr
     toks = re.search(r"([\d.]+) tok/s", err)

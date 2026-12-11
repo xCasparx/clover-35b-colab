@@ -47,7 +47,7 @@ CASES = [
 
 for label, args in CASES:
     cmd = [BD, "-m", "/content/models/clover.gguf", "-ngl", "99",
-           "-c", "4096", "-p", PROMPT, "-n", "192", "--snapshot"] + args
+           "-c", "2048", "-p", PROMPT, "-n", "192", "--snapshot"] + args
     try:
         r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=1200)
     except Exception as e:
